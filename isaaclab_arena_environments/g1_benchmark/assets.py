@@ -101,6 +101,11 @@ def _write_usd(path, item):
             attr.Set(Gf.Quatf(0.0, 0.0, 1.0, 0.0))
         joint.CreateLowerLimitAttr(lo)
         joint.CreateUpperLimitAttr(hi)
+        drive = UsdPhysics.DriveAPI.Apply(joint.GetPrim(), "linear")
+        drive.CreateTypeAttr("force")
+        drive.CreateStiffnessAttr(700.0 if button else 0.0)
+        drive.CreateDampingAttr(4.0 if button else 8.0)
+        drive.CreateTargetPositionAttr(0.0)
     stage.GetRootLayer().Save()
 
 
