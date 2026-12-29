@@ -99,3 +99,8 @@ core.*
 
 # uv venv (Arena native install)
 .venv*/
+
+/.pixi/
+/recordings/
+/.ruff_cache/
+/.pytest_cache/

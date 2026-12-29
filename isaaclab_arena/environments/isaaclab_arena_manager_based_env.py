@@ -9,7 +9,8 @@ import torch
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from isaaclab.envs import ManagerBasedRLEnv, ManagerBasedRLMimicEnv
+from isaaclab.envs import ManagerBasedRLEnv
+from isaaclab.envs.manager_based_rl_mimic_env import ManagerBasedRLMimicEnv
 
 from isaaclab_arena.environments.arena_world import ArenaWorld
 from isaaclab_arena.environments.idle_robot_hold import IdleRobotHold

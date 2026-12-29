@@ -11,7 +11,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from isaaclab.devices.device_base import DevicesCfg
-from isaaclab.envs import ManagerBasedRLMimicEnv
+from isaaclab.envs.manager_based_rl_mimic_env import ManagerBasedRLMimicEnv
 from isaaclab.envs.manager_based_env import ManagerBasedEnv
 from isaaclab.envs.mdp import time_out
 from isaaclab.managers import EventTermCfg, TerminationTermCfg
@@ -738,7 +738,6 @@ class ArenaEnvBuilder:
             name,
             device=self.cfg.device,
             num_envs=self.cfg.num_envs,
-            use_fabric=not self.cfg.disable_fabric,
         )
         return name, cfg, env_kwargs
 

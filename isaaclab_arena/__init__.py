@@ -5,6 +5,10 @@
 
 import warnings
 
+from . import _torch_compat
+
+_torch_compat.install()
+
 if not __debug__:
     warnings.warn(
         "Python is running with optimizations enabled (-O, -OO or PYTHONOPTIMIZE), which strips assert statements. "

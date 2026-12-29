@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from isaaclab.assets import ArticulationCfg, RigidObjectCfg
-from isaaclab.envs import ManagerBasedRLMimicEnv
+from isaaclab.envs.manager_based_rl_mimic_env import ManagerBasedRLMimicEnv
 from isaaclab.managers import EventTermCfg, TerminationTermCfg
 
 from isaaclab_arena.embodiments.common.arm_mode import ArmMode
