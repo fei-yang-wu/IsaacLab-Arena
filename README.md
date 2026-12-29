@@ -1,4 +1,4 @@
-> **G1 benchmark fork** · Use `git submodule update --init submodules/IsaacLab` and `pixi install --locked` on Linux x86-64. Run `pixi run python` from this checkout. The pinned runtime uses standalone OVPhysX and OVRTX. Upstream uv, Docker, Kit and RMPflow instructions below do not apply to this branch.
+> **[G1 benchmark fork](isaaclab_arena_environments/g1_benchmark/README.md)** · Use `git submodule update --init submodules/IsaacLab` and `pixi install --locked` on Linux x86-64. Run `pixi run python` from this checkout. The pinned runtime uses standalone OVPhysX and OVRTX. Upstream uv, Docker, Kit and RMPflow instructions below do not apply to this branch.
 
 <div align="center">
 

@@ -148,3 +148,24 @@ def test_button_has_physical_return_spring():
     drive = UsdPhysics.DriveAPI.Get(joint.GetPrim(), "linear")
     assert drive.GetStiffnessAttr().Get() == 700.0
     assert joint.GetUpperLimitAttr().Get() == pytest.approx(0.012)
+
+
+@pytest.mark.parametrize("name", [name for name, spec in TASKS.items() if spec.suite != "arena"])
+def test_whole_body_progress_requires_every_milestone(monkeypatch, name):
+    """Run the actual Arena predicate sequence against two synthetic sensor histories."""
+    from isaaclab_arena.progress_tracking.progress_tracker import ProgressTracker
+    from isaaclab_arena_environments.g1_benchmark.tasks import WholeBodyTask
+
+    spec = TASKS[name]
+    tracker = ProgressTracker(WholeBodyTask(spec).get_termination_cfg().success, 2, "cpu")
+    signals = {key: torch.zeros(2, dtype=torch.bool) for key in spec.milestones}
+    monkeypatch.setattr(metrics, "update", lambda env, spec: signals)
+    tick = 0
+    for index, key in enumerate(spec.milestones):
+        assert not tracker.is_complete().any()
+        signals[key][:] = torch.tensor([True, index > 0])
+        for _ in range(51 if index == len(spec.milestones) - 1 else 2):
+            tick += 1
+            tracker.step(None, torch.full((2,), tick))
+        signals[key].zero_()
+    assert tracker.is_complete().tolist() == [True, False]
