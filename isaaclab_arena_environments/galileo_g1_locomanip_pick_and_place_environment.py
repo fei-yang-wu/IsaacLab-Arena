@@ -85,7 +85,9 @@ class GalileoG1LocomanipPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG
         from isaaclab_arena.environments.isaaclab_arena_environment import IsaacLabArenaEnvironment
         from isaaclab_arena.environments.isaaclab_arena_manager_based_env_cfg import set_control_rate_50hz
         from isaaclab_arena.scene.scene import Scene
-        from isaaclab_arena.tasks.pick_and_place_task import G1PickAndPlaceMimicEnvCfg, PickAndPlaceTask
+        from isaaclab_arena.tasks.pick_and_place_task import G1PickAndPlaceMimicEnvCfg
+        from .g1_benchmark.tasks import GalileoTask
+        from .g1_benchmark.catalog import TASKS
         from isaaclab_arena.utils.pose import Pose, PoseRange
 
         background = self.asset_registry.get_asset_by_name("galileo_locomanip")()
@@ -161,7 +163,7 @@ class GalileoG1LocomanipPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG
             name=self.name,
             embodiment=embodiment,
             scene=scene,
-            task=PickAndPlaceTask(
+            task=GalileoTask(
                 pick_up_object,
                 destination,
                 background,
@@ -174,4 +176,5 @@ class GalileoG1LocomanipPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG
             teleop_device=teleop_device,
             env_cfg_callback=env_cfg_callback,
         )
+        isaaclab_arena_environment.object_info = TASKS[self.name].object_info
         return isaaclab_arena_environment
