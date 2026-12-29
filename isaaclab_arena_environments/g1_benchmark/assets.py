@@ -1,8 +1,7 @@
-# Copyright (c) 2025-2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
+# Copyright (c) 2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
 # All rights reserved.
 #
 # SPDX-License-Identifier: Apache-2.0
-
 
 """Arena objects and content-addressed, standalone USD articulations."""
 
@@ -13,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 import isaaclab.sim as sim
 from isaaclab.actuators import ImplicitActuatorCfg
+from isaaclab_ov.sim.schemas import PhysxCollisionCfg
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from isaaclab_arena.affordances.pressable import Pressable
@@ -145,12 +145,12 @@ def spawn(item: Item):
     movable = item.mass is not None or item.role in ("wall", "clearance", "seat", "obstacle") or item.name == "mat"
     props = dict(
         visual_material=sim.PreviewSurfaceCfg(diffuse_color=item.color),
-        collision_props=sim.CollisionPropertiesCfg(contact_offset=0.002, rest_offset=0.0),
+        collision_props=[sim.UsdPhysicsCollisionCfg(), PhysxCollisionCfg(contact_offset=0.002, rest_offset=0.0)],
     )
     if movable:
         props.update(
-            rigid_props=sim.RigidBodyPropertiesCfg(kinematic_enabled=item.mass is None),
-            mass_props=sim.MassPropertiesCfg(mass=item.mass or 1.0),
+            rigid_props=[sim.UsdPhysicsRigidBodyCfg(kinematic_enabled=item.mass is None)],
+            mass_props=[sim.MassCfg(mass=item.mass or 1.0)],
         )
     if item.category == "cylinder":
         cfg = sim.CylinderCfg(radius=item.size[0] / 2, height=item.size[2], **props)

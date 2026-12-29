@@ -1,8 +1,7 @@
-# Copyright (c) 2025-2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
+# Copyright (c) 2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
 # All rights reserved.
 #
 # SPDX-License-Identifier: Apache-2.0
-
 
 """Build the fixed layouts through the same G1 embodiment and 50 Hz callback as Galileo."""
 
@@ -36,7 +35,7 @@ def build(factory, cfg):
         task = WholeBodyTask(spec)
 
     def configure(env_cfg):
-        env_cfg.scene.g1_light = AssetBaseCfg(prim_path="/World/G1Light", spawn=sim.DomeLightCfg(intensity=1500.0))
+        env_cfg.scene.g1_light = AssetBaseCfg(prim_path="/World/G1Light", spawn=sim.DomeLightCfg(intensity=850.0))
         env_cfg.sim.render_interval = 4
         return set_control_rate_50hz(env_cfg)
 

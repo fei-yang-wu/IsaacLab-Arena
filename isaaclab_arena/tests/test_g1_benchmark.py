@@ -1,0 +1,150 @@
+# Copyright (c) 2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
+# All rights reserved.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""G1 registry, offline semantics and per-environment history. No physics stepping."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from isaaclab_arena_environments.g1_benchmark import metrics
+from isaaclab_arena_environments.g1_benchmark.catalog import TASKS, catalog
+
+
+@pytest.fixture(scope="module")
+def registry():
+    from isaaclab_arena.utils.isaaclab_utils.simulation_app import prepare_standalone_runtime
+    from isaaclab_arena.assets.registries import EnvironmentRegistry
+
+    prepare_standalone_runtime()
+    return EnvironmentRegistry()
+
+
+@pytest.mark.parametrize("name", TASKS)
+def test_factory_and_termination_contract(registry, name):
+    from isaaclab_arena.environments.arena_env_builder import ArenaEnvBuilder
+    from isaaclab_arena.environments.arena_env_builder_cfg import ArenaEnvBuilderCfg
+    from isaaclab_arena.tasks.task_base import TaskBase
+
+    assert len(TASKS) == 20
+    cfg = registry.get_environment_cfg_types()[name]()
+    arena = registry.get_factory_type_for_cfg(cfg)().build(cfg)
+    assert arena.name == name and isinstance(arena.task, TaskBase)
+    assert arena.object_info == TASKS[name].object_info
+    json.dumps(arena.object_info, allow_nan=False)
+    for key, obj in arena.object_info.items():
+        assert key in arena.scene.assets and obj["name"] == key and min(obj["size"]) > 0
+        assert obj["role"] and obj["category"] and len(obj["center"]) == 3
+    terms = arena.task.get_termination_cfg()
+    assert terms.timeout_s == 30.0 and "robot_fall" in terms.failures
+    assert len(terms.success) == 1 and terms.success[0].canonical_predicate_sequences
+    env_cfg, _ = ArenaEnvBuilder(arena, ArenaEnvBuilderCfg(seed=0, num_envs=1)).build_env_cfg()
+    assert env_cfg.terminations.time_out.time_out
+    assert env_cfg.terminations.success.func and env_cfg.terminations.robot_fall.func
+    assert env_cfg.sim.dt * env_cfg.decimation == pytest.approx(0.02)
+
+
+def test_shelf_height_changes_mat_and_support():
+    table = catalog(0.87)["g1_shelf_height"]
+    assert table.item("shelf").top == pytest.approx(0.87)
+    assert table.item("mat").center[2] == pytest.approx(0.872)
+    assert TASKS["g1_shelf_height"].item("shelf").top == 0.96
+
+
+def test_strict_placement():
+    off = torch.zeros(6, 2)
+    off[1, 0] = 0.16
+    result = metrics.placed(
+        off,
+        torch.tensor([0.16, 0.16]),
+        torch.arange(6) != 2,
+        torch.tensor([1.0, 1.0, 1.0, 0.95, 1.0, 1.0]),
+        torch.arange(6) != 4,
+        torch.tensor([0.0, 0.01, 0.02, 0.03, 0.04, 0.05]),
+    )
+    assert result.tolist() == [True, False, False, False, False, False]
+
+
+def test_fall_streak_partial_reset_and_order(monkeypatch):
+    gravity = torch.tensor([[0.0, 0.0, -0.3], [0.0, 0.0, -0.1], [0.0, 0.0, -1.0]])
+    data = SimpleNamespace(projected_gravity_b=SimpleNamespace(torch=gravity))
+    env = SimpleNamespace(
+        scene={"robot": SimpleNamespace(data=data)}, episode_length_buf=torch.ones(3, dtype=torch.long)
+    )
+    spec = TASKS["g1_push_button_fetch"]
+
+    def sample(env, spec):
+        return {
+            "pelvis_z_m": torch.tensor([0.75, 0.7, 0.29]),
+            "button_pressed": torch.tensor([True, False, False]),
+            "lifted": torch.full((3,), env.common_step_counter > 1),
+        }
+
+    monkeypatch.setattr(metrics, "measure", sample)
+    for tick in range(1, 6):
+        env.common_step_counter = tick
+        if tick == 4:
+            env.episode_length_buf[1] = 1
+        m = metrics.update(env, spec)
+        assert metrics.update(env, spec) is m
+        assert m["robot_fall"].tolist() == [tick >= 5, False, True]
+        if tick == 2:
+            assert m["premature_lift"].tolist() == [False, True, True]
+        env.episode_length_buf += 1
+    assert m["tilt_ticks"].tolist() == [5, 2, 0]
+    gravity[:, 2] = -1.0
+    env.common_step_counter += 1
+    assert metrics.update(env, spec)["tilt_ticks"].tolist() == [0, 0, 0]
+
+
+def test_seat_support_must_be_continuous(monkeypatch):
+    from isaaclab_arena.progress_tracking.progress_tracker import ProgressTracker
+    from isaaclab_arena_environments.g1_benchmark.tasks import WholeBodyTask
+
+    spec = TASKS["g1_halo_sit"]
+    criteria = WholeBodyTask(spec).get_termination_cfg().success
+    tracker = ProgressTracker(criteria, 2, "cpu")
+    state = torch.ones(2, dtype=torch.bool)
+    monkeypatch.setattr(metrics, "update", lambda env, spec: {"seated": state})
+    for tick in range(1, 51):
+        state[1] = tick != 25
+        tracker.step(None, torch.full((2,), tick))
+    assert tracker.is_complete().tolist() == [True, False]
+    tracker.reset([0])
+    assert not tracker.is_complete().any()
+
+
+def test_async_motion_uses_per_episode_time_and_origin():
+    pose = torch.zeros((3, 7))
+
+    def write(*, root_pose, env_ids):
+        pose[env_ids] = root_pose
+
+    mat = SimpleNamespace(
+        cfg=SimpleNamespace(init_state=SimpleNamespace(pos=(0.0, 0.0, 0.0))),
+        data=SimpleNamespace(root_pose_w=SimpleNamespace(torch=pose)),
+        write_root_pose_to_sim_index=write,
+    )
+
+    class Scene(dict):
+        env_origins = torch.tensor([[0.0, 1.0, 0.0], [0.0, 2.0, 0.0], [0.0, 3.0, 0.0]])
+
+    env = SimpleNamespace(scene=Scene(mat=mat), step_dt=0.02, episode_length_buf=torch.tensor([700, 775, 810]))
+    metrics.move_prop(env, torch.arange(3), "mat", 0.36)
+    torch.testing.assert_close(pose[:, 1], torch.tensor([1.0, 2.18, 3.36]))
+
+
+def test_button_has_physical_return_spring():
+    from pxr import Usd, UsdPhysics
+    from isaaclab_arena_environments.g1_benchmark.assets import articulation_usd
+
+    item = TASKS["g1_press_button"].item("button")
+    stage = Usd.Stage.Open(articulation_usd(item))
+    joint = UsdPhysics.PrismaticJoint.Get(stage, "/Asset/press")
+    drive = UsdPhysics.DriveAPI.Get(joint.GetPrim(), "linear")
+    assert drive.GetStiffnessAttr().Get() == 700.0
+    assert joint.GetUpperLimitAttr().Get() == pytest.approx(0.012)

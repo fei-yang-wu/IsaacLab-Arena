@@ -1,8 +1,7 @@
-# Copyright (c) 2025-2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
+# Copyright (c) 2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
 # All rights reserved.
 #
 # SPDX-License-Identifier: Apache-2.0
-
 
 """G1 benchmark layouts in metres, with offline object annotations."""
 
@@ -50,14 +49,21 @@ class Benchmark:
 
     @property
     def object_info(self):
-        return {obj.name: asdict(obj) for obj in self.items}
+        info = {}
+        for obj in self.items:
+            fields = asdict(obj)
+            fields["joints"] = [
+                dict(name=name, type=kind, axis=axis, lower=lo, upper=hi) for name, kind, axis, lo, hi in obj.joints
+            ]
+            info[obj.name] = fields
+        return info
 
     def item(self, name):
         return next(obj for obj in self.items if obj.name == name)
 
 
 def _floor():
-    return Item("floor", "floor", "support", (1.0, 0.0, -0.05), (12.0, 12.0, 0.1), color=(0.42, 0.44, 0.46))
+    return Item("floor", "floor", "support", (1.0, 0.0, -0.05), (12.0, 12.0, 0.1), color=(0.19, 0.21, 0.23))
 
 
 def _bedroom(key, start, instruction, milestones):

@@ -12,8 +12,6 @@ from functools import cache
 from types import SimpleNamespace
 
 
-
-
 def get_isaac_sim_version() -> str:
     """Get the version of Isaac Sim."""
     import omni.kit.app

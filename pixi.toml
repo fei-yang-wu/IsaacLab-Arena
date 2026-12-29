@@ -89,3 +89,5 @@ usd-optimize = "~=1.3.1"
 urdf-usd-converter = "==0.3.4"
 mujoco-usd-converter = "==0.11.0"
 nvidia-curobo = { git = "https://github.com/NVlabs/curobo.git", rev = "78fd485fa82d9b9a063fb4985e371814587e666a", extras = ["cu13"] }
+httpx2 = "==2.3.0"
+httpx = "==0.28.1"

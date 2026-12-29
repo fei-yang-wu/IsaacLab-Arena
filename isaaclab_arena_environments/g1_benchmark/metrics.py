@@ -1,8 +1,7 @@
-# Copyright (c) 2025-2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
+# Copyright (c) 2026, The Isaac Lab Arena Project Developers (https://github.com/isaac-sim/IsaacLab-Arena/blob/main/CONTRIBUTORS.md).
 # All rights reserved.
 #
 # SPDX-License-Identifier: Apache-2.0
-
 
 """Offline-only GPU measurements shared by termination, Arena progress and the Kinex judge."""
 
@@ -35,9 +34,13 @@ def _transfer(env, spec, m, pose):
     if "bimanual_lift" in spec.milestones or "held_clear" in spec.milestones or "floor_lift" in spec.milestones:
         left = _force(env, "left_contact") > 0.5
         right = _force(env, "right_contact") > 0.5
-        m["bimanual_lift"] = left & right & m["lifted"]
-        m["held_clear"] = (left | right) & (p[:, 2] > target.center[2] + 0.1)
-        m["floor_lift"] = (left | right) & (p[:, 2] >= 0.55)
+        m["left_hand_contact"], m["right_hand_contact"] = left, right
+        if "bimanual_lift" in spec.milestones:
+            m["bimanual_lift"] = left & right & m["lifted"]
+        elif "held_clear" in spec.milestones:
+            m["held_clear"] = (left | right) & (p[:, 2] > target.center[2] + 0.1)
+        else:
+            m["floor_lift"] = (left | right) & (p[:, 2] >= 0.55)
     if "placed" not in spec.milestones:
         return
     mat = pose("mat")
@@ -74,6 +77,8 @@ def measure(env, spec):
     if "payload" in names:
         if spec.name == "g1_lift_object":
             m["height_m"] = pose("payload")[:, 2]
+            rest, settled = env.object_initial_rest_pose_recorder.get("payload")
+            m["lifted"] = settled & (env.arena_world.get_position_w("payload")[:, 2] > rest[:, 2] + 0.1)
         else:
             _transfer(env, spec, m, pose)
     if "brown_box" in names:
@@ -181,4 +186,4 @@ def move_prop(env, env_ids, name, travel):
     pose = prop.data.root_pose_w.torch[env_ids].clone()
     phase = (env.episode_length_buf[env_ids] * env.step_dt - 15.0).clamp(0.0, 1.0)
     pose[:, 1] = env.scene.env_origins[env_ids, 1] + prop.cfg.init_state.pos[1] + phase * travel
-    prop.write_root_pose_to_sim_index(pose, env_ids=env_ids)
+    prop.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
