@@ -184,3 +184,70 @@ def test_whole_body_progress_requires_every_milestone(monkeypatch, name):
             tracker.step(None, torch.full((2,), tick))
         signals[key].zero_()
     assert tracker.is_complete().tolist() == [True, False]
+
+
+def test_pinned_geometry_and_support_heights():
+    from isaaclab_arena.assets.sources.simready_central import SimReadyCentralUsdSource
+    from isaaclab_arena_environments.g1_benchmark.catalog import ASSETS
+
+    for entry in ASSETS.values():
+        SimReadyCentralUsdSource(entry["url"])
+        b = entry["bbox_m"]
+        assert len(b) == 6 and all(lo < hi for lo, hi in zip(b, b[3:]))
+    for height in (0.65, 0.72, 0.78, 1.15):
+        task = catalog(height)["g1_shelf_height"]
+        assert task.item("shelf").top == pytest.approx(height)
+        assert task.item("mat").center[2] == pytest.approx(height + 0.002)
+    for key, spec in TASKS.items():
+        if key.startswith("g1_"):
+            for obj in spec.items:
+                if obj.category not in ("button", "zone", "mat"):
+                    assert spec.object_info[obj.name]["url"] == ASSETS[obj.asset]["url"]
+
+
+def test_instrumented_geometry(registry):
+    from pxr import Usd, UsdGeom, UsdPhysics
+    from isaaclab_arena_environments.g1_benchmark.assets import asset_usd
+    from isaaclab_arena_environments.g1_benchmark.catalog import ASSETS
+
+    def stage_for(task, name):
+        stage = Usd.Stage.Open(asset_usd(TASKS["g1_" + task].item(name)))
+        assert not stage.GetCompositionErrors()
+        return stage
+
+    def bounds(stage, path):
+        cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render", "guide", "proxy"], False, True)
+        return cache.ComputeWorldBound(stage.GetPrimAtPath("/Asset/" + path)).ComputeAlignedRange()
+
+    for task, name in (
+        ("halo_door", "partition_lintel"),
+        ("halo_sit", "chair_seat"),
+        ("halo_crouch", "table_top"),
+        ("pick_place_local", "payload"),
+        ("push_cart_forward", "cart"),
+        ("halo_push", "box"),
+    ):
+        stage = stage_for(task, name)
+        bodies = [
+            str(p.GetPath())
+            for p in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies())
+            if p.HasAPI(UsdPhysics.RigidBodyAPI)
+        ]
+        assert bodies == ["/Asset"]
+        if name == "partition_lintel":
+            gap = bounds(stage, "jamb1").GetMin()[0] - bounds(stage, "jamb0").GetMax()[0]
+            assert gap == pytest.approx(0.8072)
+        if name == "chair_seat":
+            assert bounds(stage, "seat").GetMax()[2] + 0.425 == pytest.approx(0.45)
+        if name == "table_top":
+            assert bounds(stage, "top").GetMin()[2] + 0.6125 == pytest.approx(1.2054)
+    drawer = stage_for("drawer_open_pick", "drawer")
+    joint = UsdPhysics.PrismaticJoint.Get(drawer, "/Asset/Physics/Joints/drawer_1_1")
+    assert joint.GetUpperLimitAttr().Get() == pytest.approx(0.45)
+    assert str(joint.GetBody1Rel().GetTargets()[0]) == "/Asset/Geometry/Drawer_1_1"
+    assert bounds(drawer, "Geometry/Drawer_1_1/Colliders/bottom").GetMax()[2] == pytest.approx(0.785)
+    assert ASSETS["drawer"]["parts_m"]["Geometry/Carcass/Drawer_1_1/Colliders/bottom"][5] == pytest.approx(0.785)
+    background = stage_for("halo_goto", "lounge")
+    assert not any(
+        p.HasAPI(UsdPhysics.CollisionAPI) for p in Usd.PrimRange.Stage(background, Usd.TraverseInstanceProxies())
+    )
