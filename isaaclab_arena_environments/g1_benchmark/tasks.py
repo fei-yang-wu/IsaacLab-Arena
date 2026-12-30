@@ -20,7 +20,7 @@ from isaaclab_arena.tasks.task_termination_cfg import TaskTerminationCfg
 from isaaclab_arena.utils.configclass import make_configclass
 
 from .catalog import GALILEO, TASKS
-from .metrics import failed, hazards, milestone, move_prop
+from .metrics import contact_groups, failed, hazards, milestone, move_prop
 
 
 def failure(spec, key):
@@ -62,7 +62,7 @@ class WholeBodyTask(TaskBase):
             keys.append("disturbed")
         if spec.suite == "contact":
             keys.append("premature_lift")
-        holds = {"placed": 10, "seated": 50, "pushed": 10, "floor_lift": 10, "parked": 20, "held_clear": 10}
+        holds = {"placed": 10, "pushed": 10, "floor_lift": 10, "parked": 20, "held_clear": 10}
         predicates = []
         for key in spec.milestones:
             pred = partial(milestone, spec=spec, key=key)
@@ -77,17 +77,35 @@ class WholeBodyTask(TaskBase):
         fields = []
 
         def contact(key, body, partner="Robot/.*"):
+            partners = [partner] if isinstance(partner, str) else partner
             sensor = ContactSensorCfg(
-                prim_path="{ENV_REGEX_NS}/" + body, filter_prim_paths_expr=["{ENV_REGEX_NS}/" + partner]
+                prim_path="{ENV_REGEX_NS}/" + body,
+                filter_prim_paths_expr=["{ENV_REGEX_NS}/" + p for p in partners],
+                max_contact_data_count_per_prim=128,
             )
             fields.append((key, ContactSensorCfg, sensor))
 
         for name in hazards(self.spec):
             contact("hit_" + name, name)
         if "seated" in self.spec.milestones:
-            contact("seat_contact", "chair_seat", "Robot/(pelvis.*|.*hip.*)")
+            contact("seat_contact", "chair_seat", "Robot/(pelvis|.*_hip_.*)")
         if "payload" in self.spec.object_info:
             contact("robot_contact", "payload")
+            others = []
+            for item in self.spec.items:
+                if item.role == "background" or item.name == "payload":
+                    continue
+                if item.name == "button":
+                    others.append("button/(base|slider)")
+                elif item.name == "drawer":
+                    others.append("drawer/Geometry/.*")
+                else:
+                    others.append(item.name)
+            contact("support_contact", "payload", others)
+            if self.spec.suite != "industrial":
+                for paths in contact_groups(self.spec).values():
+                    for path in paths:
+                        contact("peak_" + path.replace("/", "_"), path)
             if "placed" in self.spec.milestones:
                 contact("mat_contact", "payload", "mat")
             if {"bimanual_lift", "held_clear", "floor_lift"}.intersection(self.spec.milestones):

@@ -55,8 +55,7 @@ class Benchmark:
         for obj in self.items:
             fields = asdict(obj)
             fields["joints"] = [
-                dict(name=name, type=kind, axis=axis, lower=lo, upper=hi)
-                for name, kind, axis, lo, hi in obj.joints
+                dict(name=name, type=kind, axis=axis, lower=lo, upper=hi) for name, kind, axis, lo, hi in obj.joints
             ]
             if obj.asset:
                 fields.update(ASSETS[obj.asset])
@@ -158,9 +157,7 @@ def _bedroom(key, instruction, milestones):
                 "floor",
                 asset="sofa",
             ),
-            Item(
-                "goal", "zone", "destination", (3.0, 0.0, 0.002), (0.6, 0.6, 0.004), "floor", TEAL
-            ),
+            Item("goal", "zone", "destination", (3.0, 0.0, 0.002), (0.6, 0.6, 0.004), "floor", TEAL),
         ]
     return Benchmark("g1_halo_" + key, "halo", instruction, tuple(items), milestones)
 
@@ -258,16 +255,14 @@ def _transfer(key, suite, instruction, *, shelf_height=0.96):
     else:
         top = shelf_height if key == "shelf_height" else 0.78
         if not local:
-            items.append(
-                _table("shelf" if key == "shelf_height" else "destination", -2.65, 0.0, top)
-            )
+            items.append(_table("shelf" if key == "shelf_height" else "destination", -2.65, 0.0, top))
         support = items[-1].name if not local else "source"
         items.append(
             Item(
                 "mat",
                 "mat",
                 "destination",
-                (0.56 if local else -2.46, -0.33 if local else 0.0, top + 0.002),
+                (0.56 if local else -2.50, -0.33 if local else 0.0, top + 0.002),
                 (0.40, 0.52, 0.004) if wide else (0.32, 0.32, 0.004),
                 support,
                 TEAL,
@@ -379,9 +374,7 @@ def catalog(shelf_height=0.96):
             ("under_table", "clearance_passed"),
         ),
         _bedroom("sit", "Sit on the chair with sustained seat support.", ("seated",)),
-        _transfer(
-            "pick_place_local", "locomanip", "Lift the can and place it upright on the teal mat."
-        ),
+        _transfer("pick_place_local", "locomanip", "Lift the can and place it upright on the teal mat."),
         _transfer("room_transfer", "locomanip", "Carry the can to the mat on the opposite table."),
         _transfer(
             "clutter_pick",
@@ -404,16 +397,10 @@ def catalog(shelf_height=0.96):
             "visnav",
             "Carry the can past the first post on +Y and the second on -Y to the mat.",
         ),
-        _transfer(
-            "drawer_open_pick", "contact", "Pull the drawer out 20 cm, then lift and hold the can."
-        ),
-        _transfer(
-            "push_button_fetch", "contact", "Press the button before lifting and placing the can."
-        ),
+        _transfer("drawer_open_pick", "contact", "Pull the drawer out 20 cm, then lift and hold the can."),
+        _transfer("push_button_fetch", "contact", "Press the button before lifting and placing the can."),
         _transfer("async_moving_target", "async", "Carry the can to the mat after it shifts."),
-        _transfer(
-            "async_dynamic_obstacle", "async", "Avoid the moving barrier and transfer the can."
-        ),
+        _transfer("async_dynamic_obstacle", "async", "Avoid the moving barrier and transfer the can."),
         Benchmark(
             "g1_box_lift_floor",
             "industrial",
@@ -514,7 +501,19 @@ def catalog(shelf_height=0.96):
             asset="chair",
         ),
     )
-    return {t.name: t if t.name == GALILEO else replace(t, items=t.items + walls) for t in tasks}
+
+    def clear_hands(task):
+        # At reset the extended hands overlap a 0.78 m table at x=0.39.
+        # Shift the whole source assembly, including its local destination.
+        shifted = []
+        for item in task.items:
+            if item.name in ("source", "drawer") or item.support in ("source", "drawer"):
+                x, y, z = item.center
+                item = replace(item, center=(x + 0.23, y, z))
+            shifted.append(item)
+        return replace(task, items=tuple(shifted) + walls)
+
+    return {t.name: t if t.name == GALILEO else clear_hands(t) for t in tasks}
 
 
 TASKS = catalog()
