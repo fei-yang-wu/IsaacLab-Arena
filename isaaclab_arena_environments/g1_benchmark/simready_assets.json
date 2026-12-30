@@ -1,0 +1,201 @@
+{
+  "floor": {
+    "url": "https://huggingface.co/datasets/nvidia/simready-assets/resolve/653d91e182011f357cf1644013cc94ddf194d349/environment_floor_a01/simready_usd/sm_environment_floor_a01_01.usd",
+    "bbox_m": [
+      -3.0000002,
+      -3.0000002,
+      0.0,
+      3.0000002,
+      3.0000002,
+      0.1000082
+    ]
+  },
+  "wall": {
+    "url": "https://huggingface.co/datasets/nvidia/simready-assets/resolve/653d91e182011f357cf1644013cc94ddf194d349/structure_wall_straight_a01/simready_usd/sm_structure_wall_straight_a01_01.usd",
+    "bbox_m": [
+      -0.4000034,
+      -3.3e-06,
+      0.0,
+      0.3399977,
+      6.000001,
+      11.1000509
+    ]
+  },
+  "table": {
+    "url": "https://huggingface.co/datasets/Style3D-AI/Style3D_Household/resolve/1428a23adf5cba7176c44205f0a99d2eb0b24c3f/dining_table_0004/simready_usd/dining_table_0004.usd",
+    "bbox_m": [
+      -1.2,
+      -0.45,
+      0.0,
+      1.2,
+      0.45,
+      0.75
+    ],
+    "parts_m": {
+      "Bodies/base/tabletop": [
+        -1.2,
+        -0.45,
+        0.738,
+        1.2,
+        0.45,
+        0.75
+      ]
+    }
+  },
+  "chair": {
+    "url": "https://huggingface.co/datasets/ForgeCAD/simready-assets/resolve/0573053fa2c9174ca2a4678a462ec4dfd3035d59/dining_chair/simready_usd/dining_chair.usda",
+    "bbox_m": [
+      -0.224008,
+      -0.236366,
+      0.0,
+      0.224008,
+      0.236366,
+      0.85
+    ],
+    "parts_m": {
+      "Geometry/Chair/Wood/Seat": [
+        -0.224008,
+        -0.236366,
+        0.412,
+        0.224008,
+        0.198675,
+        0.45
+      ]
+    }
+  },
+  "door": {
+    "url": "https://huggingface.co/datasets/ForgeCAD/simready-assets/resolve/0573053fa2c9174ca2a4678a462ec4dfd3035d59/interior_door/simready_usd/interior_door.usda",
+    "bbox_m": [
+      -0.8856,
+      -0.062,
+      0.0,
+      0.8856,
+      0.776259,
+      2.4000001
+    ],
+    "parts_m": {
+      "Geometry/Frame/Colliders/stop_000": [
+        -0.4156,
+        -0.025,
+        -1e-07,
+        -0.4036,
+        0.01,
+        2.0510001
+      ],
+      "Geometry/Frame/Colliders/stop_001": [
+        0.4036,
+        -0.025,
+        -1e-07,
+        0.4156,
+        0.01,
+        2.0510001
+      ],
+      "Geometry/Frame/Colliders/stop_002": [
+        -0.4036,
+        -0.025,
+        2.039,
+        0.4036,
+        0.01,
+        2.051
+      ]
+    }
+  },
+  "cart": {
+    "url": "https://huggingface.co/datasets/nvidia/simready-assets/resolve/653d91e182011f357cf1644013cc94ddf194d349/equipment_utility_cart_e01/simready_usd/sm_equipment_utility_cart_e01_01.usd",
+    "bbox_m": [
+      -0.4011601,
+      -0.206078,
+      9.3e-06,
+      0.4528075,
+      0.206078,
+      0.9072242
+    ]
+  },
+  "drawer": {
+    "url": "https://huggingface.co/datasets/ForgeCAD/simready-assets/resolve/0573053fa2c9174ca2a4678a462ec4dfd3035d59/chest_of_drawers/simready_usd/chest_of_drawers.usda",
+    "bbox_m": [
+      -0.4,
+      -0.268,
+      0.0,
+      0.4,
+      0.24,
+      0.994
+    ],
+    "parts_m": {
+      "Geometry/Carcass/Drawer_1_1/Colliders/bottom": [
+        -0.3473,
+        -0.222,
+        0.781,
+        0.3473,
+        0.216,
+        0.785
+      ]
+    }
+  },
+  "sofa": {
+    "url": "https://huggingface.co/datasets/nvidia/simready-assets/resolve/21b045a878e13d4ca922f0f8ebc2ff1e84bb06d4/furniture_couch_a01/simready_usd/sm_furniture_couch_a01_01.usda",
+    "bbox_m": [
+      -0.442935,
+      -1.141523,
+      0.0012999,
+      0.4493086,
+      1.1428729,
+      0.8734879
+    ]
+  },
+  "box": {
+    "url": "https://huggingface.co/datasets/nvidia/simready-assets/resolve/653d91e182011f357cf1644013cc94ddf194d349/box_cardboard_d01/simready_usd/sm_box_cardboard_d01_01.usd",
+    "bbox_m": [
+      -0.1724199,
+      -0.1321924,
+      2.52e-05,
+      0.1724199,
+      0.1321923,
+      0.1661373
+    ]
+  },
+  "can": {
+    "url": "https://huggingface.co/datasets/nvidia/simready-assets/resolve/653d91e182011f357cf1644013cc94ddf194d349/food_beverage_can_b01/simready_usd/sm_food_beverage_can_b01_01.usd",
+    "bbox_m": [
+      -0.0335881,
+      -0.0335872,
+      0.0001265,
+      0.0335881,
+      0.0335873,
+      0.0917059
+    ]
+  },
+  "cup": {
+    "url": "https://huggingface.co/datasets/nvidia/simready-assets/resolve/653d91e182011f357cf1644013cc94ddf194d349/kitchenware_cup_c01/simready_usd/sm_kitchenware_cup_c01_01.usd",
+    "bbox_m": [
+      -0.04,
+      -0.0400646,
+      3.6e-06,
+      0.04,
+      0.0399354,
+      0.1098246
+    ]
+  },
+  "cone": {
+    "url": "https://huggingface.co/datasets/NdotLight/SimReady_Assets/resolve/f9cf9a977160a92f3f2d10a495f0297113724bba/traffic_cone/simready_usd/traffic_cone.usd",
+    "bbox_m": [
+      -0.215,
+      -0.215,
+      0.0,
+      0.215,
+      0.215,
+      0.8
+    ]
+  },
+  "barrier": {
+    "url": "https://huggingface.co/datasets/nvidia/simready-assets/resolve/653d91e182011f357cf1644013cc94ddf194d349/barrier_wall_plastic_orange_a03/simready_usd/sm_barrier_wall_plastic_orange_a03_01.usd",
+    "bbox_m": [
+      -0.9162897,
+      -0.2362327,
+      0.0,
+      0.9125507,
+      0.2353805,
+      2.0364983
+    ]
+  }
+}

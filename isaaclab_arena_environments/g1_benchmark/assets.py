@@ -6,21 +6,27 @@
 """Arena objects and content-addressed, standalone USD articulations."""
 
 import hashlib
+import math
 import os
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import isaaclab.sim as sim
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab_ov.sim.schemas import PhysxCollisionCfg
-from pxr import Gf, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 
 from isaaclab_arena.affordances.pressable import Pressable
 from isaaclab_arena.assets.object import Object
 from isaaclab_arena.assets.object_type import ObjectType
+from isaaclab_arena.assets.simready_constants import SIMREADY_CENTRAL_PHYSICS_VARIANTS
+from isaaclab_arena.assets.sources.simready_central import SimReadyCentralUsdSource
 from isaaclab_arena.utils.pose import Pose
+from isaaclab_arena.utils.usd.object_type import validate_usd_object_type
+from isaaclab_arena.utils.usd.variants import apply_usd_variant_selections
 
-from .catalog import Item
+from .catalog import ASSETS, Item
 
 
 class SpringButton(Object, Pressable):
@@ -28,108 +34,269 @@ class SpringButton(Object, Pressable):
     pressedness_threshold = 2 / 3
 
 
-def _write_usd(path, item):
-    stage = Usd.Stage.CreateNew(str(path))
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
-    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
-    root = UsdGeom.Xform.Define(stage, "/Asset").GetPrim()
-    stage.SetDefaultPrim(root)
-    UsdPhysics.ArticulationRootAPI.Apply(root)
-
-    def body(name, pos, mass):
-        link = UsdGeom.Xform.Define(stage, "/Asset/" + name)
-        link.AddTranslateOp().Set(Gf.Vec3d(*pos))
-        UsdPhysics.RigidBodyAPI.Apply(link.GetPrim())
-        UsdPhysics.MassAPI.Apply(link.GetPrim()).CreateMassAttr(mass)
-        return link.GetPath()
-
-    def shape(parent, name, size, offset, color):
-        mesh = UsdGeom.Cube.Define(stage, parent.AppendChild(name))
-        mesh.CreateSizeAttr(1.0)
-        mesh.AddTranslateOp().Set(Gf.Vec3d(*offset))
-        mesh.AddScaleOp().Set(Gf.Vec3f(*size))
-        mesh.CreateDisplayColorAttr([color])
-        UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
-
-    zero = (0.0, 0.0, 0.0)
-    steel = (0.19, 0.25, 0.32)
-    if item.name == "cart":
-        frame = body("frame", zero, 6.0)
-        shape(frame, "deck", (0.58, 0.56, 0.08), zero, steel)
-        shape(frame, "back", (0.04, 0.54, 0.72), (-0.26, 0.0, 0.40), steel)
-        shape(frame, "handle", (0.12, 0.52, 0.045), (-0.30, 0.0, 0.76), item.color)
-        for i, (name, *_) in enumerate(item.joints):
-            offset = (0.20 if i < 2 else -0.20, 0.22 if i % 2 else -0.22, -0.07)
-            wheel = body("roller" + str(i), offset, 0.35)
-            tire = UsdGeom.Cylinder.Define(stage, wheel.AppendChild("tire"))
-            tire.CreateAxisAttr("Y")
-            tire.CreateHeightAttr(0.055)
-            tire.CreateRadiusAttr(0.09)
-            tire.CreateDisplayColorAttr([(0.04, 0.04, 0.04)])
-            UsdPhysics.CollisionAPI.Apply(tire.GetPrim())
-            joint = UsdPhysics.RevoluteJoint.Define(stage, "/Asset/" + name)
-            joint.CreateAxisAttr("Y")
-            joint.CreateBody0Rel().SetTargets([frame])
-            joint.CreateBody1Rel().SetTargets([wheel])
-            joint.CreateLocalPos0Attr(Gf.Vec3f(*offset))
-            joint.CreateLocalPos1Attr(Gf.Vec3f(*zero))
-    else:
-        button = item.name == "button"
-        base = body("base", zero, 1.0)
-        fixed = UsdPhysics.FixedJoint.Define(stage, "/Asset/fixed")
-        fixed.CreateBody1Rel().SetTargets([base])
-        shape(
-            base,
-            "mount",
-            (0.12, 0.12, 0.03) if button else (0.4, 0.4, 0.01),
-            (0.0, 0.0, -0.05 if button else -0.025),
-            steel,
+@cache
+def package(key):
+    """Check the actual package before using the offline layout measurements."""
+    asset = ASSETS[key]
+    path = SimReadyCentralUsdSource(asset["url"]).to_local_usd_path()
+    stage = Usd.Stage.Open(path)
+    root = stage.GetDefaultPrim()
+    assert UsdGeom.GetStageUpAxis(stage) == "Z" and UsdGeom.GetStageMetersPerUnit(stage) == 1
+    for child, expected in {"": asset["bbox_m"], **asset.get("parts_m", {})}.items():
+        proxy = "Colliders" in child
+        purposes = ["default", "render", "proxy", "guide"] if proxy else ["default", "render"]
+        bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), purposes, False, proxy)
+        part = stage.GetPrimAtPath(root.GetPath().AppendPath(child)) if child else root
+        box = bounds.ComputeWorldBound(part).ComputeAlignedRange()
+        assert all(abs(x - y) < 1e-6 for x, y in zip([*box.GetMin(), *box.GetMax()], expected)), (
+            key,
+            child,
+            box,
         )
-        link = body("slider", zero, 0.04 if button else 0.7)
-        shape(link, "cap" if button else "tray", item.size, zero, item.color)
-        if not button:
-            shape(link, "handle", (0.05, 0.23, 0.04), (-0.255, 0.0, 0.045), item.color)
-            for i, sign in enumerate((-1, 1)):
-                shape(link, "rim" + str(i), (0.48, 0.015, 0.06), (0.0, sign * 0.24, 0.05), steel)
-        name, _, axis, lo, hi = item.joints[0]
-        joint = UsdPhysics.PrismaticJoint.Define(stage, "/Asset/" + name)
-        joint.CreateBody0Rel().SetTargets([base])
-        joint.CreateBody1Rel().SetTargets([link])
-        joint.CreateAxisAttr(axis[-1])
-        # Rotate both local frames so opening/pressing increases q along -X/-Z.
-        for attr in (joint.CreateLocalRot0Attr(), joint.CreateLocalRot1Attr()):
-            attr.Set(Gf.Quatf(0.0, 0.0, 1.0, 0.0))
-        joint.CreateLowerLimitAttr(lo)
-        joint.CreateUpperLimitAttr(hi)
-        drive = UsdPhysics.DriveAPI.Apply(joint.GetPrim(), "linear")
-        drive.CreateTypeAttr("force")
-        drive.CreateStiffnessAttr(700.0 if button else 0.0)
-        drive.CreateDampingAttr(4.0 if button else 8.0)
-        drive.CreateTargetPositionAttr(0.0)
-    stage.GetRootLayer().Save()
+    if key in ("box", "can", "cup"):
+        validate_usd_object_type(path, ObjectType.RIGID, SIMREADY_CENTRAL_PHYSICS_VARIANTS)
+    return path
+
+
+def _body(prim, mass):
+    UsdPhysics.RigidBodyAPI.Apply(prim).CreateKinematicEnabledAttr(mass is None)
+    UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(mass or 1.0)
+
+
+def _collision(shape):
+    shape.CreateVisibilityAttr("invisible")
+    UsdPhysics.CollisionAPI.Apply(shape.GetPrim())
+    for key, value in (("contactOffset", 0.002), ("restOffset", 0.0)):
+        shape.GetPrim().CreateAttribute("physxCollision:" + key, Sdf.ValueTypeNames.Float).Set(
+            value
+        )
+
+
+def _solid(stage, parent, name, size, center):
+    shape = UsdGeom.Cube.Define(stage, parent.GetPath().AppendChild(name))
+    shape.CreateSizeAttr(1.0)
+    shape.AddTranslateOp().Set(Gf.Vec3d(*center))
+    shape.AddScaleOp().Set(Gf.Vec3f(*size))
+    _collision(shape)
+
+
+def _visual(stage, root, item, source):
+    # Keep native materials and all dependencies relative to the pinned package.
+    mount = UsdGeom.Xform.Define(stage, "/Asset/Mount")
+    visual = stage.DefinePrim("/Asset/Mount/Visual")
+    visual.GetReferences().AddReference(source)
+    variants = visual.GetVariantSets()
+    for key, value in (("PhysX", "Disabled"), ("physics", "none")):
+        if key in variants.GetNames():
+            variants.SetSelection(key, value)
+    # A single sensor-addressable body in the benchmark's centered frame.
+    for p in Usd.PrimRange(visual):
+        if p.IsInstance():
+            p.SetInstanceable(False)
+        for api in (
+            UsdPhysics.RigidBodyAPI,
+            UsdPhysics.ArticulationRootAPI,
+            UsdPhysics.CollisionAPI,
+            UsdPhysics.MassAPI,
+        ):
+            if p.HasAPI(api):
+                p.RemoveAPI(api)
+        if p.IsA(UsdPhysics.Joint):
+            p.SetActive(False)
+    b = ASSETS[item.asset]["bbox_m"]
+    scale = [item.size[i] / (b[i + 3] - b[i]) for i in range(3)]
+    center = [(b[i + 3] + b[i]) / 2 for i in range(3)]
+    if item.asset == "door":
+        # The package includes a floor stop behind the frame. Center on the jambs.
+        center[1], scale[1] = 0.0, 1.0
+        leaf = stage.GetPrimAtPath(visual.GetPath().AppendPath("Geometry/Frame/Door_leaf"))
+        UsdGeom.Xformable(leaf).AddRotateZOp().Set(95.0)
+    mount.AddTranslateOp().Set(Gf.Vec3d(*[-c * s for c, s in zip(center, scale)]))
+    mount.AddScaleOp().Set(Gf.Vec3f(*scale))
+    if item.role == "background":
+        return
+    _body(root, item.mass)
+    x, y, z = item.size
+
+    def block(name, size, pos):
+        _solid(stage, root, name, size, pos)
+
+    if item.asset == "table":
+        t = 0.012 * scale[2]
+        block("top", (x, y, t), (0, 0, (z - t) / 2))
+        for i, (u, v) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1))):
+            block(
+                f"leg{i}",
+                (0.024 * scale[0], 0.024 * scale[1], z - t),
+                (u * 1.185 * scale[0], v * 0.435 * scale[1], -t / 2),
+            )
+    elif item.asset == "chair":
+        block("seat", (x, 0.435, 0.038), (0, -0.01885, 0.431 - z / 2))
+        block("back", (0.42, 0.055, 0.4), (0, 0.19, 0.65 - z / 2))
+        for i, (u, v) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1))):
+            block(f"leg{i}", (0.034, 0.034, 0.412), (u * 0.171, v * 0.16, 0.206 - z / 2))
+    elif item.asset == "door":
+        gap = 0.8072
+        for i, sign in enumerate((-1, 1)):
+            block(f"jamb{i}", ((x - gap) / 2, y, z), (sign * (x + gap) / 4, 0.0, 0.0))
+        block("lintel", (gap, y, z - 2.039), (0.0, 0.0, 2.039 / 2))
+        leaf = UsdGeom.Cube.Define(stage, "/Asset/Leaf")
+        leaf.CreateSizeAttr(1.0)
+        leaf.AddTranslateOp().Set(Gf.Vec3d(-0.4141, 0.0568, -0.172))
+        leaf.AddRotateZOp().Set(95.0)
+        leaf.AddTranslateOp(opSuffix="hinge").Set(Gf.Vec3d(0.414, -0.0268, 0))
+        leaf.AddScaleOp().Set(Gf.Vec3f(0.828, 0.04, 2.04))
+        _collision(leaf)
+    elif item.asset in ("can", "cup", "cone"):
+        shape = UsdGeom.Cylinder.Define(stage, "/Asset/Body")
+        shape.CreateRadiusAttr(min(x, y) / 2)
+        shape.CreateHeightAttr(z)
+        _collision(shape)
+    else:
+        block("Body", item.size, (0.0, 0.0, 0.0))
+
+
+def _mechanism(stage, root, item, source):
+    root.GetReferences().AddReference(source)
+    apply_usd_variant_selections(stage, SIMREADY_CENTRAL_PHYSICS_VARIANTS)
+    UsdPhysics.ArticulationRootAPI.Apply(root)
+    if item.asset == "drawer":
+        # The original child bodies reset their transform stack to *world*.
+        # Move them beside the carcass so the entire articulation can be posed.
+        base = stage.GetPrimAtPath("/Asset/Geometry/Carcass")
+        base.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+        fixed = UsdPhysics.FixedJoint.Define(stage, "/Asset/fixed")
+        fixed.CreateBody1Rel().SetTargets([base.GetPath()])
+        flat = stage.Flatten()
+        for name, *_ in item.joints:
+            joint = UsdPhysics.PrismaticJoint.Get(stage, "/Asset/Physics/Joints/" + name)
+            old = joint.GetBody1Rel().GetTargets()[0]
+            new = Sdf.Path("/Asset/Geometry").AppendChild(old.name)
+            Sdf.CopySpec(flat, old, stage.GetRootLayer(), new)
+            stage.GetPrimAtPath(old).SetActive(False)
+            UsdGeom.Xformable(stage.GetPrimAtPath(new)).SetResetXformStack(False)
+            joint.GetBody1Rel().SetTargets([new])
+    else:
+        # Keep the original axes, anchors, wheel and caster joints. Use round
+        # wheel contacts in place of triangulated SDF tread.
+        for p in stage.GetPrimAtPath("/Asset/Geometry").GetChildren():
+            p.SetInstanceable(False)
+            name = p.GetName()
+            tire = name.startswith("wheel") and not name.startswith("wheelBase")
+            UsdPhysics.MassAPI.Apply(p).CreateMassAttr(6.0 if name.startswith("base") else 0.25)
+            for mesh in list(p.GetChildren()):
+                if mesh.HasAPI(UsdPhysics.CollisionAPI):
+                    mesh.RemoveAPI(UsdPhysics.CollisionAPI)
+            if tire:
+                wheel = UsdGeom.Cylinder.Define(stage, p.GetPath().AppendChild("Tread"))
+                wheel.CreateAxisAttr("Y")
+                wheel.CreateHeightAttr(0.023)
+                wheel.CreateRadiusAttr(0.03754)
+                _collision(wheel)
+            elif name.startswith("base"):
+                for i, h in enumerate((0.16, 0.84)):
+                    _solid(stage, p, f"deck{i}", (0.8, 0.412, 0.12), (0.0, 0.0, h))
+                for i, u in enumerate((-1, 1)):
+                    _solid(stage, p, f"end{i}", (0.04, 0.4, 0.7), (0.37 * u, 0.0, 0.5))
+
+
+def _button(stage, root):
+    UsdPhysics.ArticulationRootAPI.Apply(root)
+    base = UsdGeom.Xform.Define(stage, "/Asset/base").GetPrim()
+    cap = UsdGeom.Xform.Define(stage, "/Asset/slider").GetPrim()
+    _body(base, 1.0)
+    _body(cap, 0.04)
+    UsdPhysics.FixedJoint.Define(stage, "/Asset/fixed").CreateBody1Rel().SetTargets(
+        [base.GetPath()]
+    )
+
+    def turned(parent, name, radius, height, pos, color, metal, roughness):
+        path = parent.GetPath().AppendChild(name)
+        part = UsdGeom.Cylinder.Define(stage, path)
+        part.CreateRadiusAttr(radius)
+        part.CreateHeightAttr(height)
+        part.AddTranslateOp().Set(Gf.Vec3d(*pos))
+        mat = UsdShade.Material.Define(stage, path.AppendChild("Finish"))
+        shader = UsdShade.Shader.Define(stage, mat.GetPath().AppendChild("Surface"))
+        shader.CreateIdAttr("UsdPreviewSurface")
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*color))
+        for key, value in (("metallic", metal), ("roughness", roughness), ("clearcoat", 0.35)):
+            shader.CreateInput(key, Sdf.ValueTypeNames.Float).Set(value)
+        mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+        UsdShade.MaterialBindingAPI.Apply(part.GetPrim()).Bind(mat)
+        return part
+
+    steel = (0.32, 0.38, 0.43)
+    dark = (0.035, 0.04, 0.05)
+    red = (0.84, 0.014, 0.14)
+    flange = turned(base, "flange", 0.075, 0.018, (0, 0, -0.057), steel, 0.87, 0.32)
+    turned(base, "housing", 0.053, 0.021, (0, 0, -0.038), dark, 0.4, 0.42)
+    turned(base, "bezel", 0.054, 0.006, (0, 0, -0.027), steel, 0.9, 0.19)
+    for i in range(4):
+        t = math.pi * i / 2
+        turned(
+            base,
+            f"screw{i}",
+            0.004,
+            0.003,
+            (0.063 * math.cos(t), 0.063 * math.sin(t), -0.047),
+            dark,
+            0.9,
+            0.22,
+        )
+    turned(cap, "stem", 0.027, 0.036, (0, 0, -0.017), dark, 0.4, 0.34)
+    head = turned(cap, "cap", 0.044, 0.021, (0, 0, 0.007), red, 0.08, 0.24)
+    turned(cap, "lip", 0.042, 0.003, (0, 0, 0.018), red, 0.08, 0.21)
+    for part in (flange, head):
+        UsdPhysics.CollisionAPI.Apply(part.GetPrim())
+    joint = UsdPhysics.PrismaticJoint.Define(stage, "/Asset/press")
+    joint.CreateBody0Rel().SetTargets([base.GetPath()])
+    joint.CreateBody1Rel().SetTargets([cap.GetPath()])
+    joint.CreateAxisAttr("Z")
+    for attr in (joint.CreateLocalRot0Attr(), joint.CreateLocalRot1Attr()):
+        attr.Set(Gf.Quatf(0.0, 0.0, 1.0, 0.0))
+    joint.CreateLowerLimitAttr(0.0)
+    joint.CreateUpperLimitAttr(0.012)
+    drive = UsdPhysics.DriveAPI.Apply(joint.GetPrim(), "linear")
+    drive.CreateTypeAttr("force")
+    drive.CreateStiffnessAttr(700.0)
+    drive.CreateDampingAttr(4.0)
+    drive.CreateTargetPositionAttr(0.0)
 
 
 def articulation_usd(item):
-    digest = hashlib.sha256(Path(__file__).read_bytes() + repr(item).encode()).hexdigest()[:20]
-    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "isaaclab-arena/g1"
-    cache.mkdir(parents=True, exist_ok=True)
-    path = cache / f"{item.name}-{digest}.usda"
+    source = package(item.asset) if item.asset else None
+    digest = hashlib.sha256(
+        Path(__file__).read_bytes() + repr((item, source, ASSETS.get(item.asset))).encode()
+    ).hexdigest()[:20]
+    directory = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "isaaclab-arena/g1"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{item.name}-{digest}.usda"
     if not path.exists():
-        with TemporaryDirectory(dir=cache) as directory:
-            temp = Path(directory) / path.name
-            _write_usd(temp, item)
-            temp.replace(path)
+        with TemporaryDirectory(dir=directory) as temp:
+            dest = Path(temp) / path.name
+            stage = Usd.Stage.CreateNew(str(dest))
+            UsdGeom.SetStageUpAxis(stage, "Z")
+            UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+            root = UsdGeom.Xform.Define(stage, "/Asset").GetPrim()
+            stage.SetDefaultPrim(root)
+            if not source:
+                _button(stage, root)
+            elif item.joints:
+                _mechanism(stage, root, item, source)
+            else:
+                _visual(stage, root, item, source)
+            assert not stage.GetCompositionErrors()
+            stage.GetRootLayer().Save()
+            dest.replace(path)
     return str(path)
 
 
 def spawn(item: Item):
-    import math
-
     pose = Pose(item.center, (0.0, 0.0, math.sin(item.yaw / 2), math.cos(item.yaw / 2)))
     if item.joints:
         cls = SpringButton if item.name == "button" else Object
-        gains = {"button": (700.0, 4.0), "drawer": (0.0, 8.0), "cart": (0.0, 0.03)}
-        kp, kd = gains[item.name]
+        kp, kd = {"button": (700.0, 4.0), "drawer": (0.0, 49.7), "cart": (0.0, 0.01)}[item.name]
         actuator = ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=kp, damping=kd)
         return cls(
             name=item.name,
@@ -138,24 +305,25 @@ def spawn(item: Item):
             usd_path=articulation_usd(item),
             asset_cfg_addon={"actuators": {"passive": actuator}},
         )
-    if item.source == "Arena procedural_cube":
-        from isaaclab_arena.assets.object_library import ProceduralCube
-
-        return ProceduralCube(name=item.name, prim_path="{ENV_REGEX_NS}/" + item.name, initial_pose=pose)
-    movable = item.mass is not None or item.role in ("wall", "clearance", "seat", "obstacle") or item.name == "mat"
-    props = dict(
-        visual_material=sim.PreviewSurfaceCfg(diffuse_color=item.color),
-        collision_props=[sim.UsdPhysicsCollisionCfg(), PhysxCollisionCfg(contact_offset=0.002, rest_offset=0.0)],
-    )
-    if movable:
-        props.update(
-            rigid_props=[sim.UsdPhysicsRigidBodyCfg(kinematic_enabled=item.mass is None)],
-            mass_props=[sim.MassCfg(mass=item.mass or 1.0)],
+    if item.asset:
+        kind = ObjectType.BASE if item.role == "background" else ObjectType.RIGID
+        return Object(
+            name=item.name, initial_pose=pose, object_type=kind, usd_path=articulation_usd(item)
         )
-    if item.category == "cylinder":
-        cfg = sim.CylinderCfg(radius=item.size[0] / 2, height=item.size[2], **props)
-    else:
-        cfg = sim.CuboidCfg(size=item.size, **props)
+    assert item.category in ("zone", "mat")
+    props = dict(visual_material=sim.PreviewSurfaceCfg(diffuse_color=item.color, roughness=0.72))
+    if item.name == "mat":
+        props.update(
+            collision_props=[
+                sim.UsdPhysicsCollisionCfg(),
+                PhysxCollisionCfg(contact_offset=0.002, rest_offset=0.0),
+            ],
+            rigid_props=[sim.UsdPhysicsRigidBodyCfg(kinematic_enabled=True)],
+            mass_props=[sim.MassCfg(mass=1.0)],
+        )
     return Object(
-        name=item.name, initial_pose=pose, spawner_cfg=cfg, object_type=ObjectType.RIGID if movable else ObjectType.BASE
+        name=item.name,
+        initial_pose=pose,
+        spawner_cfg=sim.CuboidCfg(size=item.size, **props),
+        object_type=ObjectType.RIGID if item.name == "mat" else ObjectType.BASE,
     )

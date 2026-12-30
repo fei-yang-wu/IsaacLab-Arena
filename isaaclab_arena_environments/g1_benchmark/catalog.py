@@ -10,9 +10,9 @@ import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-GEOMETRY = json.loads(Path(__file__).with_name("geometry.json").read_text())
+ASSETS = json.loads(Path(__file__).with_name("simready_assets.json").read_text())
 GALILEO = "galileo_g1_locomanip_pick_and_place"
-OAK = (0.611, 0.452, 0.287)  # RoboEnv vMaterials_2/Wood/Laminate_Oak.mdl diffuse fallback
+OAK = (0.611, 0.452, 0.287)
 TEAL = (0.04, 0.55, 0.62)
 RED = (0.86, 0.22, 0.16)
 XYZ = tuple[float, float, float]
@@ -31,6 +31,8 @@ class Item:
     yaw: float = 0.0
     joints: tuple = ()
     source: str = "procedural"
+
+    asset: str | None = None
 
     @property
     def top(self):
@@ -53,8 +55,15 @@ class Benchmark:
         for obj in self.items:
             fields = asdict(obj)
             fields["joints"] = [
-                dict(name=name, type=kind, axis=axis, lower=lo, upper=hi) for name, kind, axis, lo, hi in obj.joints
+                dict(name=name, type=kind, axis=axis, lower=lo, upper=hi)
+                for name, kind, axis, lo, hi in obj.joints
             ]
+            if obj.asset:
+                fields.update(ASSETS[obj.asset])
+                fields["source"] = fields["url"]
+                fields["physics"] = (
+                    "articulation" if obj.joints else "dynamic" if obj.mass else "kinematic"
+                )
             info[obj.name] = fields
         return info
 
@@ -63,39 +72,89 @@ class Benchmark:
 
 
 def _floor():
-    return Item("floor", "floor", "support", (1.0, 0.0, -0.05), (12.0, 12.0, 0.1), color=(0.19, 0.21, 0.23))
+    return Item("floor", "floor", "support", (0.0, 0.0, -0.05), (12.0, 12.0, 0.1), asset="floor")
 
 
-def _bedroom(key, start, instruction, milestones):
+def _bedroom(key, instruction, milestones):
     items = [_floor()]
-    for name, geom in GEOMETRY["halo"].items():
-        if name == "box" and key != "push":
-            continue
-        if name.startswith("table") and key == "door":
-            continue
-        x, y, z = geom["center"]
-        category = name.split("_")[0]
-        role = {"partition": "wall", "door": "wall", "table": "clearance", "box": "target"}.get(category, "furniture")
-        if name == "chair_seat":
-            role = "seat"
+    if key == "push":
         items.append(
             Item(
-                name,
-                category,
-                role,
-                (x - start[0], y - start[1], z),
-                tuple(geom["size"]),
-                "floor" if name == "box" else None,
-                RED if name == "box" else (0.24, 0.39, 0.42) if category == "chair" else OAK,
-                0.5 if name == "box" else None,
-                geom["yaw"],
-                source="HALO bedroom MJCF",
+                "box",
+                "box",
+                "target",
+                (0.98, 0.0, 0.286),
+                (0.647, 0.543, 0.571),
+                "floor",
+                mass=0.5,
+                yaw=-math.pi / 2,
+                asset="box",
+            )
+        )
+    if key == "door":
+        items.append(
+            Item(
+                "partition_lintel",
+                "door",
+                "wall",
+                (1.05, -0.18, 1.2),
+                (1.7712, 0.124, 2.4),
+                "floor",
+                yaw=-math.pi / 2,
+                asset="door",
+            )
+        )
+        for i, sign in enumerate((-1, 1)):
+            items.append(
+                Item(
+                    f"partition_{i}",
+                    "wall",
+                    "wall",
+                    (1.05, -0.18 + sign * 2.0856, 1.2),
+                    (0.12, 2.4, 2.4),
+                    "floor",
+                    asset="wall",
+                )
+            )
+    if key == "crouch":
+        items.append(
+            Item(
+                "table_top",
+                "table",
+                "clearance",
+                (0.0, 1.25, 0.6125),
+                (1.4, 0.7, 1.225),
+                "floor",
+                asset="table",
+            )
+        )
+    if key == "sit":
+        items.append(
+            Item(
+                "chair_seat",
+                "chair",
+                "seat",
+                (0.645, 0.846, 0.425),
+                (0.448016, 0.472732, 0.85),
+                "floor",
+                yaw=math.radians(-40),
+                asset="chair",
             )
         )
     if key == "goto":
         items += [
-            Item("bed", "bed", "obstacle", (1.45, 0.0, 0.25), (1.3, 1.6, 0.5), color=(0.4, 0.52, 0.7)),
-            Item("goal", "zone", "destination", (3.0, 0.0, 0.002), (0.6, 0.6, 0.004), "floor", TEAL),
+            Item(
+                "sofa",
+                "sofa",
+                "obstacle",
+                (1.45, 0.0, 0.436),
+                (0.89, 1.8, 0.872),
+                "floor",
+                asset="sofa",
+            ),
+            Item(
+                "goal", "zone", "destination", (3.0, 0.0, 0.002), (0.6, 0.6, 0.004), "floor", TEAL
+            ),
         ]
     return Benchmark("g1_halo_" + key, "halo", instruction, tuple(items), milestones)
 
@@ -115,7 +174,16 @@ def _button():
 
 
 def _table(name, x, y, top):
-    return Item(name, "table", "support", (x, y, top / 2), (0.65, 1.25, top), "floor")
+    return Item(
+        name,
+        "table",
+        "support",
+        (x, y, top / 2),
+        (1.35, 0.72, top),
+        "floor",
+        yaw=math.pi / 2,
+        asset="table",
+    )
 
 
 def _transfer(key, suite, instruction, *, shelf_height=0.96):
@@ -123,7 +191,9 @@ def _transfer(key, suite, instruction, *, shelf_height=0.96):
     local = key in ("pick_place_local", "clutter_pick", "push_button_fetch")
     drawer = key == "drawer_open_pick"
     height = 0.72 if drawer else 0.78
-    items = [_floor(), _table("source", 0.75, 0.0, height)]
+    items = [_floor()]
+    if not drawer:
+        items.append(_table("source", 0.75, 0.0, height))
     milestones = []
     if drawer:
         items.append(
@@ -131,12 +201,12 @@ def _transfer(key, suite, instruction, *, shelf_height=0.96):
                 "drawer",
                 "drawer",
                 "control",
-                (0.77, 0.0, 0.745),
-                (0.48, 0.50, 0.04),
-                "source",
-                (0.55, 0.85, 0.1),
-                joints=(("pull", "prismatic", "-X", 0.0, 0.30),),
-                source="G1 Newton drawer",
+                (0.77, 0.0, 0.0),
+                (0.8, 0.508, 0.994),
+                "floor",
+                yaw=-math.pi / 2,
+                joints=tuple((f"drawer_{i}_1", "prismatic", "-X", 0.0, 0.45) for i in range(1, 5)),
+                asset="drawer",
             )
         )
         milestones.append("drawer_open")
@@ -148,13 +218,14 @@ def _transfer(key, suite, instruction, *, shelf_height=0.96):
             items.append(
                 Item(
                     f"clutter{i}",
-                    "box",
+                    ("cup", "box", "box")[i],
                     "distractor",
                     (x, y, 0.821),
                     (0.09, 0.07, 0.08),
                     "source",
                     (0.22, 0.42, 0.89),
                     0.35,
+                    asset=("cup", "box", "box")[i],
                 )
             )
     size = (0.21, 0.36, 0.18) if wide else (0.064, 0.064, 0.12)
@@ -163,12 +234,16 @@ def _transfer(key, suite, instruction, *, shelf_height=0.96):
             "payload",
             "box" if wide else "cylinder",
             "target",
-            (0.77 if drawer else 0.56, 0.18 if local else 0.0, (0.765 if drawer else height) + size[2] / 2 + 0.001),
+            (
+                0.69 if drawer else 0.56,
+                0.18 if local else 0.0,
+                (0.785 if drawer else height) + size[2] / 2 + 0.001,
+            ),
             size,
             "drawer" if drawer else "source",
             RED,
             2.0 if wide else 0.3,
-            source="G1 Newton",
+            asset="box" if wide else "can",
         )
     )
     milestones.append("bimanual_lift" if wide else "lifted")
@@ -177,7 +252,9 @@ def _transfer(key, suite, instruction, *, shelf_height=0.96):
     else:
         top = shelf_height if key == "shelf_height" else 0.78
         if not local:
-            items.append(_table("shelf" if key == "shelf_height" else "destination", -2.65, 0.0, top))
+            items.append(
+                _table("shelf" if key == "shelf_height" else "destination", -2.65, 0.0, top)
+            )
         support = items[-1].name if not local else "source"
         items.append(
             Item(
@@ -194,14 +271,27 @@ def _transfer(key, suite, instruction, *, shelf_height=0.96):
             for i, (x, y) in enumerate(((-0.6, -0.22), (-1.55, 0.22))):
                 items.append(
                     Item(
-                        f"gate{i}", "bollard", "obstacle", (x, y, 0.42), (0.26, 0.60, 0.84), "floor", (0.92, 0.59, 0.13)
+                        f"gate{i}",
+                        "bollard",
+                        "obstacle",
+                        (x, y, 0.42),
+                        (0.43, 0.43, 0.84),
+                        "floor",
+                        asset="cone",
                     )
                 )
                 milestones.append(f"gate{i}_passed")
         if key == "async_dynamic_obstacle":
             items.append(
                 Item(
-                    "blocker", "barrier", "obstacle", (-1.25, -1.0, 0.8), (0.36, 0.4, 1.60), "floor", (0.2, 0.39, 0.78)
+                    "blocker",
+                    "barrier",
+                    "obstacle",
+                    (-1.25, -1.0, 0.8),
+                    (0.85, 0.36, 1.60),
+                    "floor",
+                    yaw=math.pi / 2,
+                    asset="barrier",
                 )
             )
         if suite == "async":
@@ -265,38 +355,59 @@ def catalog(shelf_height=0.96):
                     "source",
                     RED,
                     0.2,
-                    source="Arena procedural_cube",
+                    asset="box",
                 ),
             ),
             ("lift_object",),
         ),
         _bedroom(
             "door",
-            (3.55, 2.58),
             "Cross the narrow doorway without touching the walls or door.",
             ("door_entered", "door_passed"),
         ),
-        _bedroom("goto", (5.13, 1.45), "Walk around the bed to the teal goal.", ("goal_reached",)),
-        _bedroom("push", (5.42, 3.0), "Push the box 30 cm along the floor without tipping it.", ("pushed",)),
+        _bedroom("goto", "Walk around the sofa to the teal goal.", ("goal_reached",)),
+        _bedroom("push", "Push the box 30 cm along the floor without tipping it.", ("pushed",)),
         _bedroom(
             "crouch",
-            (3.5, 1.65),
             "Crouch and pass under the table without impact.",
             ("under_table", "clearance_passed"),
         ),
-        _bedroom("sit", (6.15, 3.72), "Sit on the chair with sustained seat support.", ("seated",)),
-        _transfer("pick_place_local", "locomanip", "Lift the cylinder and place it upright on the teal mat."),
-        _transfer("room_transfer", "locomanip", "Carry the cylinder to the mat on the opposite table."),
-        _transfer("clutter_pick", "locomanip", "Transfer the red cylinder without disturbing the blue blocks."),
-        _transfer("bimanual_box", "locomanip", "Lift the wide box with both hands and transfer it to the far mat."),
-        _transfer("shelf_height", "locomanip", "Transfer the cylinder to the raised shelf.", shelf_height=shelf_height),
+        _bedroom("sit", "Sit on the chair with sustained seat support.", ("seated",)),
         _transfer(
-            "obstacle_slalom", "visnav", "Carry the cylinder past the first post on +Y and the second on -Y to the mat."
+            "pick_place_local", "locomanip", "Lift the can and place it upright on the teal mat."
         ),
-        _transfer("drawer_open_pick", "contact", "Pull the drawer out 20 cm, then lift and hold the cylinder."),
-        _transfer("push_button_fetch", "contact", "Press the button before lifting and placing the cylinder."),
-        _transfer("async_moving_target", "async", "Carry the cylinder to the mat after it shifts."),
-        _transfer("async_dynamic_obstacle", "async", "Avoid the moving barrier and transfer the cylinder."),
+        _transfer("room_transfer", "locomanip", "Carry the can to the mat on the opposite table."),
+        _transfer(
+            "clutter_pick",
+            "locomanip",
+            "Transfer the beverage can without disturbing the other objects.",
+        ),
+        _transfer(
+            "bimanual_box",
+            "locomanip",
+            "Lift the wide box with both hands and transfer it to the far mat.",
+        ),
+        _transfer(
+            "shelf_height",
+            "locomanip",
+            "Transfer the can to the raised shelf.",
+            shelf_height=shelf_height,
+        ),
+        _transfer(
+            "obstacle_slalom",
+            "visnav",
+            "Carry the can past the first post on +Y and the second on -Y to the mat.",
+        ),
+        _transfer(
+            "drawer_open_pick", "contact", "Pull the drawer out 20 cm, then lift and hold the can."
+        ),
+        _transfer(
+            "push_button_fetch", "contact", "Press the button before lifting and placing the can."
+        ),
+        _transfer("async_moving_target", "async", "Carry the can to the mat after it shifts."),
+        _transfer(
+            "async_dynamic_obstacle", "async", "Avoid the moving barrier and transfer the can."
+        ),
         Benchmark(
             "g1_box_lift_floor",
             "industrial",
@@ -308,12 +419,12 @@ def catalog(shelf_height=0.96):
                     "box",
                     "target",
                     (0.52, 0.0, 0.1034),
-                    tuple(GEOMETRY["roboenv"]["size"]),
+                    (0.302, 0.152, 0.205),
                     "floor",
                     RED,
                     1.5,
                     math.pi / 2,
-                    source=GEOMETRY["roboenv"]["source"],
+                    asset="box",
                 ),
             ),
             ("floor_lift",),
@@ -328,17 +439,44 @@ def catalog(shelf_height=0.96):
                     "cart",
                     "cart",
                     "target",
-                    (0.8, 0.0, 0.16),
-                    (0.58, 0.56, 0.9),
+                    (0.9, 0.0, 0.0005),
+                    (0.854, 0.412, 0.907),
                     "floor",
-                    joints=tuple((f"wheel{i}", "revolute", "Y", None, None) for i in range(4)),
+                    asset="cart",
+                    yaw=math.pi,
+                    joints=tuple(
+                        (f"joint_{part}{i}_01_joint_00", "revolute", axis, None, None)
+                        for part, axis in (("wheel", "Y"), ("wheelBase", "Z"))
+                        for i in "ABCD"
+                    ),
                 ),
-                Item("goal", "zone", "destination", (2.0, 0.0, 0.001), (0.9, 0.9, 0.002), "floor", TEAL),
+                Item(
+                    "goal",
+                    "zone",
+                    "destination",
+                    (2.0, 0.0, 0.001),
+                    (0.9, 0.9, 0.002),
+                    "floor",
+                    TEAL,
+                ),
             ),
             ("parked",),
         ),
     ]
-    return {t.name: t for t in tasks}
+    from dataclasses import replace
+
+    walls = tuple(
+        Item(f"room_{i}", "wall", "background", pos, (0.18, 10.0, 3.5), yaw=yaw, asset="wall")
+        for i, (pos, yaw) in enumerate(
+            [
+                ((5.0, 0.0, 1.75), 0.0),
+                ((-5.0, 0.0, 1.75), math.pi),
+                ((0.0, 5.0, 1.75), math.pi / 2),
+                ((0.0, -5.0, 1.75), -math.pi / 2),
+            ]
+        )
+    )
+    return {t.name: t if t.name == GALILEO else replace(t, items=t.items + walls) for t in tasks}
 
 
 TASKS = catalog()
