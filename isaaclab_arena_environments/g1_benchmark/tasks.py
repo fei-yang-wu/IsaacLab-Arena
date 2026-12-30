@@ -98,7 +98,7 @@ class WholeBodyTask(TaskBase):
                 if item.name == "button":
                     others.append("button/(base|slider)")
                 elif item.name == "drawer":
-                    others.append("drawer/Geometry/.*")
+                    others.append("drawer/Geometry/(Carcass|Drawer_[1-4]_1)")
                 else:
                     others.append(item.name)
             contact("support_contact", "payload", others)
