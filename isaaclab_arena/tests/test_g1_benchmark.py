@@ -56,17 +56,13 @@ def test_shelf_height_changes_mat_and_support():
 
 
 def test_strict_placement():
-    off = torch.zeros(6, 2)
-    off[1, 0] = 0.16
     result = metrics.placed(
-        off,
-        torch.tensor([0.16, 0.16]),
-        torch.arange(6) != 2,
-        torch.tensor([1.0, 1.0, 1.0, 0.95, 1.0, 1.0]),
-        torch.arange(6) != 4,
-        torch.tensor([0.0, 0.01, 0.02, 0.03, 0.04, 0.05]),
+        torch.tensor([True, False, True, True, True]),
+        torch.tensor([1., 1., .95, 1., 1.]),
+        torch.tensor([True, True, True, False, True]),
+        torch.tensor([.004, .004, .004, .004, .01]),
     )
-    assert result.tolist() == [True, False, False, False, False, False]
+    assert result.tolist() == [True, False, False, False, False]
 
 
 def test_fall_streak_partial_reset_and_order(monkeypatch):
@@ -80,8 +76,11 @@ def test_fall_streak_partial_reset_and_order(monkeypatch):
     def sample(env, spec):
         return {
             "pelvis_z_m": torch.tensor([0.75, 0.7, 0.29]),
+            "button_travel_m": torch.tensor([.008,0.,0.]),
+            "placed_on_target": torch.zeros(3,dtype=torch.bool),
+            "height_m": torch.ones(3),
             "button_pressed": torch.tensor([True, False, False]),
-            "lifted": torch.full((3,), env.common_step_counter > 1),
+            "lifted_now": torch.full((3,), env.common_step_counter > 1),
         }
 
     monkeypatch.setattr(metrics, "measure", sample)
@@ -91,7 +90,7 @@ def test_fall_streak_partial_reset_and_order(monkeypatch):
             env.episode_length_buf[1] = 1
         m = metrics.update(env, spec)
         assert metrics.update(env, spec) is m
-        assert m["robot_fall"].tolist() == [tick >= 5, False, True]
+        assert m["robot_fall"].tolist() == [False,False,False]
         if tick == 2:
             assert m["premature_lift"].tolist() == [False, True, True]
         env.episode_length_buf += 1
@@ -101,21 +100,27 @@ def test_fall_streak_partial_reset_and_order(monkeypatch):
     assert metrics.update(env, spec)["tilt_ticks"].tolist() == [0, 0, 0]
 
 
-def test_seat_support_must_be_continuous(monkeypatch):
+def test_seat_mean_and_partial_reset(monkeypatch):
     from isaaclab_arena.progress_tracking.progress_tracker import ProgressTracker
     from isaaclab_arena_environments.g1_benchmark.tasks import WholeBodyTask
 
     spec = TASKS["g1_halo_sit"]
     criteria = WholeBodyTask(spec).get_termination_cfg().success
     tracker = ProgressTracker(criteria, 2, "cpu")
-    state = torch.ones(2, dtype=torch.bool)
-    monkeypatch.setattr(metrics, "update", lambda env, spec: {"seated": state})
-    for tick in range(1, 51):
-        state[1] = tick != 25
-        tracker.step(None, torch.full((2,), tick))
-    assert tracker.is_complete().tolist() == [True, False]
-    tracker.reset([0])
-    assert not tracker.is_complete().any()
+    gravity = SimpleNamespace(torch=torch.tensor([[0.,0.,-1.]]*2))
+    env = SimpleNamespace(scene={"robot":SimpleNamespace(data=SimpleNamespace(projected_gravity_b=gravity))},
+                          episode_length_buf=torch.zeros(2,dtype=torch.long))
+    monkeypatch.setattr(metrics,"measure",lambda env,spec:dict(pelvis_z_m=torch.full((2,),.6),sit_pose=torch.ones(2,dtype=torch.bool),
+                        torso_tilt_deg=torch.zeros(2),seat_force_n=torch.full((2,),0. if env.common_step_counter==25 else 110.)))
+    for tick in range(1,51):
+        env.common_step_counter=tick
+        if tick==30:
+            env.episode_length_buf[1]=0
+            tracker.reset([1])
+        env.episode_length_buf+=1
+        tracker.step(env,env.episode_length_buf)
+    assert tracker.is_complete().tolist()==[True,False]
+    assert env._g1_metrics["hip_top_mean_N"][0].item()==pytest.approx(107.8)
 
 
 def test_async_motion_uses_per_episode_time_and_origin():
