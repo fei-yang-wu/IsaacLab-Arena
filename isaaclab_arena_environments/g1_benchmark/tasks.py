@@ -5,6 +5,7 @@
 
 """Arena-native G1 task and termination contracts."""
 
+from dataclasses import fields as dataclass_fields
 from functools import partial
 
 from isaaclab.managers import EventTermCfg, TerminationTermCfg
@@ -20,7 +21,19 @@ from isaaclab_arena.tasks.task_termination_cfg import TaskTerminationCfg
 from isaaclab_arena.utils.configclass import make_configclass
 
 from .catalog import GALILEO, TASKS
-from .metrics import contact_groups, failed, hazards, milestone, move_prop
+from .metrics import contact_groups, failed, galileo_verified_lift, hazards, milestone, move_prop
+
+# Hand contact regexes supporting both Dex3 3-finger hands and Inspire 5-finger hands.
+HAND_CONTACT_PATTERNS = {
+    "left": (
+        "Robot/(left_(hand_.*|wrist_yaw_link)|L_(index|middle|ring|pinky|thumb)_.*"
+        "|L_hand_base_link|left_hand_base_link)"
+    ),
+    "right": (
+        "Robot/(right_(hand_.*|wrist_yaw_link)|R_(index|middle|ring|pinky|thumb)_.*"
+        "|R_hand_base_link|right_hand_base_link)"
+    ),
+}
 
 
 def failure(spec, key):
@@ -38,6 +51,40 @@ class G1Safety:
 
 class GalileoTask(G1Safety, PickAndPlaceTask):
     benchmark_name = GALILEO
+
+    def get_scene_cfg(self):
+        base = super().get_scene_cfg()
+        if self.contact_sensor_name is None:
+            return base
+        scene_fields = []
+        if base is not None:
+            for field in dataclass_fields(base):
+                value = getattr(base, field.name)
+                scene_fields.append((field.name, type(value), value))
+        robot_box = ContactSensorCfg(
+            prim_path=self.pick_up_object.get_contact_sensor_prim_path(),
+            filter_prim_paths_expr=["{ENV_REGEX_NS}/Robot/.*"],
+            max_contact_data_count_per_prim=128,
+        )
+        scene_fields.append(("galileo_robot_box_contact", ContactSensorCfg, robot_box))
+        return make_configclass("GalileoSceneCfg", scene_fields)()
+
+    def get_termination_cfg(self):
+        cfg = super().get_termination_cfg()
+        spec = TASKS[self.benchmark_name]
+        pick_and_place = cfg.success[0]
+        seq = pick_and_place.get_sequence(pick_and_place.sequence_names[0])
+        _, place_predicate = [pred for pred, _ in seq]
+        cfg.success = [
+            CompletionCriteria(
+                name=pick_and_place.name,
+                predicate_sequence=[
+                    partial(galileo_verified_lift, spec=spec, object_name=self.pick_up_object.name),
+                    place_predicate,
+                ],
+            )
+        ]
+        return cfg
 
 
 class ButtonTask(G1Safety, PressButtonTask):
@@ -109,17 +156,30 @@ class WholeBodyTask(TaskBase):
             if "placed" in self.spec.milestones:
                 contact("mat_contact", "payload", "mat")
             if {"bimanual_lift", "held_clear", "floor_lift"}.intersection(self.spec.milestones):
-                for hand in ("left", "right"):
-                    contact(hand + "_contact", "payload", f"Robot/{hand}_(hand_.*|wrist_yaw_link)")
+                for hand, pattern in HAND_CONTACT_PATTERNS.items():
+                    contact(hand + "_contact", "payload", pattern)
         return make_configclass("G1Contacts", fields)() if fields else None
 
     def get_events_cfg(self):
         if self.spec.suite != "async":
             return None
-        name, travel = ("mat", 0.36) if self.spec.name.endswith("target") else ("blocker", 2.0)
-        event = EventTermCfg(
-            func=move_prop, mode="interval", interval_range_s=(0.02, 0.02), params={"name": name, "travel": travel}
-        )
+        if self.spec.name.endswith("target"):
+            params = {
+                "name": "mat",
+                "travel": 0.36,
+                "duration_s": 1.0,
+                "trigger_mode": "moving_target",
+                "spec": self.spec,
+            }
+        else:
+            params = {
+                "name": "blocker",
+                "travel": 2.0,
+                "duration_s": 1.5,
+                "trigger_mode": "dynamic_obstacle",
+                "spec": self.spec,
+            }
+        event = EventTermCfg(func=move_prop, mode="interval", interval_range_s=(0.02, 0.02), params=params)
         return make_configclass("Motion", [("move_prop", EventTermCfg, event)])()
 
     def get_mimic_env_cfg(self, arm_mode):

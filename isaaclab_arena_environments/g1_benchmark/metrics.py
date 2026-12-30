@@ -87,12 +87,17 @@ def _transfer(env, spec, m, pose):
         left = _force(env, "left_contact") > 0.5
         right = _force(env, "right_contact") > 0.5
         m["left_hand_contact"], m["right_hand_contact"] = left, right
+        m["bilateral_contact"] = left & right
+        m["bilateral_held"] = m["bilateral_contact"] & m["held"]
         if "bimanual_lift" in spec.milestones:
-            m["bimanual_lift"] = left & right & m["lifted_now"]
+            m["bimanual_lift"] = m["bilateral_contact"] & m["lifted_now"]
         elif "held_clear" in spec.milestones:
             m["held_clear"] = m["held"] & (p[:, 2] > target.center[2] + 0.1)
         else:
-            m["floor_lift"] = (left | right) & (p[:, 2] >= 0.55)
+            # Certify genuine bimanual floor lift: both hands in contact, clear of floor support.
+            m["floor_lift"] = (
+                m["bilateral_contact"] & (_pair_force(env, "support_contact") <= 0.2) & (p[:, 2] >= 0.55)
+            )
     if "placed" not in spec.milestones:
         return
     mat = pose("mat")
@@ -105,15 +110,24 @@ def _transfer(env, spec, m, pose):
     m["on_mat"] = (local.abs() <= p.new_tensor(spec.item("mat").size[:2]) / 2).all(1)
     m["target_error_m"] = offset.norm(dim=1)
     m["supported"] = env.scene["mat_contact"].data.normal_force_matrix_w.torch[:, 0, 0, 2] > 0.5
-    distractors = [
-        (pose(i.name)[:, :2] - p.new_tensor(i.center[:2])).norm(dim=1) for i in spec.items if i.role == "distractor"
-    ]
-    if distractors:
+    distractor_items = [i for i in spec.items if i.role == "distractor"]
+    if distractor_items:
+        distractors = [
+            (pose(i.name)[:, :2] - p.new_tensor(i.center[:2])).norm(dim=1) for i in distractor_items
+        ]
+        distractor_upright = [upright(pose(i.name)) for i in distractor_items]
         m["distractor_max_displacement_m"] = torch.stack(distractors).amax(0)
+        m["distractor_min_upright_cos"] = torch.stack(distractor_upright).amin(0)
+        m["distractor_tipped_now"] = m["distractor_min_upright_cos"] < 0.85
     if spec.suite == "async":
         name = "blocker" if spec.name.endswith("obstacle") else "mat"
         m["motion_m"] = pose(name)[:, 1] - spec.item(name).center[1]
         m["motion_complete"] = m["motion_m"] >= (1.99 if name == "blocker" else 0.35)
+        trig = getattr(env, "_g1_async_trigger_step", None)
+        if trig is None or trig.shape[0] != p.shape[0]:
+            m["async_trigger_step"] = torch.full((p.shape[0],), -1, device=p.device, dtype=torch.long)
+        else:
+            m["async_trigger_step"] = trig.to(device=p.device)
 
 
 def measure(env, spec):
@@ -140,6 +154,17 @@ def measure(env, spec):
             _transfer(env, spec, m, pose)
     if "brown_box" in names:
         m["target_error_m"] = (pose("brown_box")[:, :2] - pose("blue_sorting_bin")[:, :2]).norm(dim=1)
+        if "galileo_robot_box_contact" in env.scene:
+            m["box_contact_N"] = _force(env, "galileo_robot_box_contact")
+        else:
+            m["box_contact_N"] = torch.zeros_like(m["target_error_m"])
+        m["box_touched_now"] = m["box_contact_N"] > 0.2
+        if hasattr(env, "object_initial_rest_pose_recorder"):
+            rest, settled = env.object_initial_rest_pose_recorder.get("brown_box")
+            box_z = env.arena_world.get_position_w("brown_box")[:, 2]
+            m["native_lifted_now"] = settled & (box_z > rest[:, 2] + 0.01)
+        else:
+            m["native_lifted_now"] = torch.zeros_like(m["box_touched_now"])
     if spec.suite == "halo":
         m["standing"] = (z > 0.62) & (upright(root) > math.cos(math.pi / 6))
     if "goal" in names:
@@ -153,7 +178,10 @@ def measure(env, spec):
         p = pose("box")
         m["box_displacement_m"] = (p[:, :2] - p.new_tensor(spec.item("box").center[:2])).norm(dim=1)
         m["upright_cos"] = upright(p)
-        m["pushed"] = (m["box_displacement_m"] >= 0.30) & (m["upright_cos"] > 0.95) & m["standing"]
+        m["box_on_floor"] = (p[:, 2] - spec.item("box").center[2]).abs() <= 0.05
+        m["pushed"] = (
+            (m["box_displacement_m"] >= 0.30) & (m["upright_cos"] > 0.95) & m["box_on_floor"] & m["standing"]
+        )
     if spec.name == "g1_halo_door":
         dx = x - spec.item("partition_lintel").center[0]
         m["door_entered"] = (dx.abs() < 0.13) & ((y - spec.item("partition_lintel").center[1]).abs() <= 0.4036)
@@ -161,8 +189,12 @@ def measure(env, spec):
     if spec.name == "g1_halo_crouch":
         cx, cy, _ = spec.item("table_top").center
         width, depth, _ = spec.item("table_top").size
-        m["under_table"] = (y - cy).abs() < depth / 2
-        m["outside_table"] = m["under_table"] & ((x - cx).abs() >= width / 2)
+        under_geom = (y - cy).abs() < depth / 2
+        m["under_table_geom"] = under_geom
+        m["crouched"] = m["pelvis_z_m"] < 0.68
+        # Require actual crouch posture (pelvis z < 0.68 m) while passing under the overhead fixture.
+        m["under_table"] = under_geom & ((x - cx).abs() < width / 2) & m["crouched"]
+        m["outside_table"] = under_geom & ((x - cx).abs() >= width / 2)
         m["clearance_passed"] = (y > cy + depth / 2 + 0.3) & m["standing"]
     if spec.name == "g1_halo_sit":
         seat = spec.item("chair_seat")
@@ -228,6 +260,27 @@ def _window(env, key, value, length, stride=1):
     return hist
 
 
+def _sync_async_state(env, ticks):
+    """Ensure per-env async trigger/lift buffers exist and reset cleanly on vector env resets."""
+    num_envs = ticks.shape[0]
+    device = ticks.device
+    if not hasattr(env, "_g1_async_trigger_step") or env._g1_async_trigger_step.shape[0] != num_envs:
+        env._g1_async_trigger_step = torch.full((num_envs,), -1, device=device, dtype=torch.long)
+        env._g1_async_lift_step = torch.full((num_envs,), -1, device=device, dtype=torch.long)
+        env._g1_async_last_tick = torch.zeros(num_envs, device=device, dtype=torch.long)
+    elif env._g1_async_trigger_step.device != device:
+        env._g1_async_trigger_step = env._g1_async_trigger_step.to(device=device)
+        env._g1_async_lift_step = env._g1_async_lift_step.to(device=device)
+        env._g1_async_last_tick = env._g1_async_last_tick.to(device=device)
+    # Reset rows whose episode restarted (tick rolled back or re-entered tick <= 1 after advancing).
+    reset_mask = (ticks < env._g1_async_last_tick) | ((ticks <= 1) & (env._g1_async_last_tick > 1))
+    if bool(reset_mask.any()):
+        env._g1_async_trigger_step = torch.where(reset_mask, -1, env._g1_async_trigger_step)
+        env._g1_async_lift_step = torch.where(reset_mask, -1, env._g1_async_lift_step)
+    env._g1_async_last_tick = ticks.clone()
+    return env._g1_async_trigger_step, env._g1_async_lift_step
+
+
 def update(env, spec):
     """Compute current diagnostics and reference verdict once per control tick."""
     if getattr(env, "_g1_step", None) == env.common_step_counter:
@@ -236,6 +289,9 @@ def update(env, spec):
     prev = getattr(env, "_g1_metrics", {})
     tick = env.episode_length_buf
     first = tick <= 1
+    if spec.suite == "async":
+        trig, _ = _sync_async_state(env, tick)
+        m["async_trigger_step"] = trig.clone()
 
     def previous(key):
         return torch.where(first, torch.zeros_like(prev[key]), prev[key]) if key in prev else torch.zeros_like(first)
@@ -272,11 +328,21 @@ def update(env, spec):
         elif "door_passed" in m:
             ok = m["door_passed"] & (m["door_or_wall_contact_max_N"] < 1.0)
         elif "under_table" in m:
-            seen = latch("ever_under_table", m["under_table"])
+            seen_geom = latch("ever_under_table_geom", m["under_table_geom"])
+            latch("ever_under_table", m["under_table"])
             wrong = latch("bypassed", m["outside_table"])
             m["clearance_passed"] = m["clearance_passed"] & ~wrong
-            ok = seen & m["clearance_passed"] & (m["table_contact_max_N"] < 1.0)
+            ok = seen_geom & m["clearance_passed"] & (m["table_contact_max_N"] < 1.0)
         elif "pushed" in m:
+            m["min_upright_cos"] = (
+                torch.where(first, m["upright_cos"], torch.minimum(prev["min_upright_cos"], m["upright_cos"]))
+                if "min_upright_cos" in prev
+                else m["upright_cos"]
+            )
+            tipped = latch("box_ever_tipped", m["upright_cos"] <= 0.95)
+            off_floor = latch("box_ever_off_floor", ~m["box_on_floor"])
+            # Require continuous uprightness and floor contact throughout the push.
+            m["pushed"] = m["pushed"] & ~tipped & ~off_floor
             ok = m["standing"] & (m["box_displacement_m"] >= 0.3)
         else:
             ok = m["standing"] & (m["goal_distance_m"] <= 1.0)
@@ -286,6 +352,36 @@ def update(env, spec):
         latch("lifted", m["lifted_now"])
     if "distractor_max_displacement_m" in m:
         peak("distractor_displacement_m", m["distractor_max_displacement_m"])
+    if "distractor_min_upright_cos" in m:
+        m["distractor_worst_upright_cos"] = (
+            torch.where(
+                first,
+                m["distractor_min_upright_cos"],
+                torch.minimum(prev["distractor_worst_upright_cos"], m["distractor_min_upright_cos"]),
+            )
+            if "distractor_worst_upright_cos" in prev
+            else m["distractor_min_upright_cos"]
+        )
+        latch("distractor_tipped", m["distractor_tipped_now"])
+    if "box_touched_now" in m:
+        latch("ever_box_touched", m["box_touched_now"])
+        latch("native_lifted", m["native_lifted_now"])
+        m["lifted"] = m["native_lifted"]
+        latch("verified_lift", m["native_lifted_now"] & m["ever_box_touched"])
+        complete = (
+            env.progress_tracker.is_complete().to(device=m["box_contact_N"].device)
+            if hasattr(env, "progress_tracker")
+            else torch.zeros_like(m["native_lifted"])
+        )
+        m["native_progress"] = torch.where(
+            complete,
+            torch.ones_like(m["box_contact_N"]),
+            torch.where(
+                m["native_lifted"],
+                torch.full_like(m["box_contact_N"], 0.5),
+                torch.zeros_like(m["box_contact_N"]),
+            ),
+        )
     for key in ("button_pressed", "drawer_open", "lifted"):
         if key in m:
             latch("ever_" + key, m[key])
@@ -326,7 +422,8 @@ def failed(env, spec, key):
     if key == "impact":
         return m["impact_max_N"] >= 1.0
     if key == "disturbed":
-        return m["distractor_displacement_m"] > 0.05
+        tipped = m.get("distractor_tipped", torch.zeros_like(m["distractor_displacement_m"], dtype=torch.bool))
+        return (m["distractor_displacement_m"] > 0.05) | tipped
     return m[key]
 
 
@@ -334,10 +431,123 @@ def milestone(env, spec, key):
     return update(env, spec)[key]
 
 
-def move_prop(env, env_ids, name, travel):
-    """Move over one second at the midpoint of a 30 s episode."""
+def galileo_verified_lift(env, spec, object_name="brown_box"):
+    """Credit Galileo's lift milestone (+0.5 progress) only when robot–box contact occurred.
+
+    Logs upstream's height-only lift as ``native_lifted`` / ``native_progress`` for comparison,
+    preventing a no-touch settling tilt from earning unearned progress.
+    """
+    from isaaclab_arena.tasks.predicates.spatial import object_is_above_height
+
+    native_lifted = object_is_above_height(env, object_name=object_name, use_settled_state=True)
+    m = update(env, spec)
+    m["native_lifted_now"] = native_lifted
+    m["native_lifted"] = m.get("native_lifted", torch.zeros_like(native_lifted)) | native_lifted
+    m["lifted"] = m["native_lifted"]
+    m["ever_lifted"] = m.get("ever_lifted", torch.zeros_like(native_lifted)) | m["native_lifted"]
+    verified_now = native_lifted & m["ever_box_touched"]
+    m["verified_lift"] = m.get("verified_lift", torch.zeros_like(verified_now)) | verified_now
+    complete = (
+        env.progress_tracker.is_complete().to(device=m["box_contact_N"].device)
+        if hasattr(env, "progress_tracker")
+        else torch.zeros_like(m["native_lifted"])
+    )
+    m["native_progress"] = torch.where(
+        complete,
+        torch.ones_like(m["box_contact_N"]),
+        torch.where(
+            m["native_lifted"],
+            torch.full_like(m["box_contact_N"], 0.5),
+            torch.zeros_like(m["box_contact_N"]),
+        ),
+    )
+    return m["verified_lift"]
+
+
+def _async_lift_and_hold(env, spec, env_ids, all_ticks):
+    """Read ever_lifted and held state without polluting the per-tick metrics cache."""
+    num_envs = all_ticks.shape[0]
+    device = all_ticks.device
+    cached = getattr(env, "_g1_metrics", None)
+    if cached is not None and "ever_lifted" in cached and cached["ever_lifted"].shape[0] == num_envs:
+        ever_lifted = torch.where(all_ticks <= 1, False, cached["ever_lifted"].to(device=device))
+        held = torch.where(all_ticks <= 1, False, cached.get("held", torch.zeros(num_envs, dtype=torch.bool, device=device)).to(device=device))
+    else:
+        ever_lifted = torch.zeros(num_envs, dtype=torch.bool, device=device)
+        held = torch.zeros(num_envs, dtype=torch.bool, device=device)
+
+    # Also inspect instantaneous lift/hold in case move_prop executes before metrics.update on this tick.
+    if hasattr(env, "arena_world") and "robot_contact" in env.scene and "support_contact" in env.scene:
+        released_now = _pair_force(env, "robot_contact").to(device=device) <= 0.2
+        held_now = ~released_now & (_pair_force(env, "support_contact").to(device=device) <= 0.2)
+        held = held | held_now
+        ever_lifted = ever_lifted | held_now
+    if spec is not None and hasattr(env, "arena_world"):
+        target = spec.item("payload")
+        payload_z = env.arena_world.get_pose_e("payload")[:, 2].to(device=device)
+        ever_lifted = ever_lifted | (payload_z > target.center[2] + 0.04)
+    return ever_lifted[env_ids], held[env_ids]
+
+
+def move_prop(env, env_ids, name, travel, *, duration_s=None, spec=None, trigger_mode=None):
+    """Move an async prop via reactive event-triggered motion (no wait-15s shortcut).
+
+    - ``moving_target`` (``mat``): shifts over ``duration_s`` (default 1.0 s) once the robot has
+      lifted the payload (``ever_lifted``) AND either approaches within 1.8 m of ``mat`` OR has
+      been carrying (``held``) for at least 0.5 s after lifting.
+    - ``dynamic_obstacle`` (``blocker``): sweeps over ``duration_s`` (default 1.5 s) once the
+      robot has lifted the payload (``ever_lifted``) AND enters the corridor (``x < 0.2 m``).
+    """
     prop = env.scene[name]
     pose = prop.data.root_pose_w.torch[env_ids].clone()
-    phase = (env.episode_length_buf[env_ids] * env.step_dt - 15.0).clamp(0.0, 1.0)
+
+    # Preserve standalone unit-test compatibility when called without arena_world/spec/trigger_mode.
+    if spec is None and trigger_mode is None and not hasattr(env, "arena_world"):
+        phase = (env.episode_length_buf[env_ids] * env.step_dt - 15.0).clamp(0.0, 1.0)
+        pose[:, 1] = env.scene.env_origins[env_ids, 1] + prop.cfg.init_state.pos[1] + phase * travel
+        prop.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
+        return
+
+    mode = trigger_mode or ("moving_target" if name == "mat" else "dynamic_obstacle")
+    if duration_s is None:
+        duration_s = 1.0 if mode == "moving_target" else 1.5
+    if spec is None:
+        spec = getattr(env, "g1_benchmark", None)
+
+    all_ticks = env.episode_length_buf
+    trigger_step, lift_step = _sync_async_state(env, all_ticks)
+    ticks = all_ticks[env_ids]
+    ever_lifted, held = _async_lift_and_hold(env, spec, env_ids, all_ticks)
+
+    # Record the first tick on which each environment lifted the payload.
+    cur_lift = lift_step[env_ids]
+    new_lift = (cur_lift < 0) & ever_lifted
+    cur_lift = torch.where(new_lift, ticks, cur_lift)
+    lift_step[env_ids] = cur_lift
+
+    # Evaluate reactive trigger condition only after payload has been lifted.
+    robot_pose = env.arena_world.get_pose_e("robot")[env_ids].to(device=ticks.device)
+    lifted_mask = cur_lift >= 0
+    if mode == "moving_target":
+        mat_pose = env.arena_world.get_pose_e("mat")[env_ids].to(device=ticks.device)
+        dist_to_mat = (robot_pose[:, :2] - mat_pose[:, :2]).norm(dim=1)
+        carry_elapsed_s = (ticks - cur_lift).clamp_min(0) * env.step_dt
+        condition = lifted_mask & ((dist_to_mat <= 1.8) | (held & (carry_elapsed_s >= 0.5)))
+    else:
+        condition = lifted_mask & (robot_pose[:, 0] < 0.2)
+
+    cur_trig = trigger_step[env_ids]
+    newly_triggered = (cur_trig < 0) & condition
+    cur_trig = torch.where(newly_triggered, ticks, cur_trig)
+    trigger_step[env_ids] = cur_trig
+
+    triggered = cur_trig >= 0
+    elapsed_s = torch.where(triggered, (ticks - cur_trig).clamp_min(0) * env.step_dt, torch.zeros_like(ticks, dtype=pose.dtype))
+    phase = (elapsed_s / float(duration_s)).clamp(0.0, 1.0).to(dtype=pose.dtype)
     pose[:, 1] = env.scene.env_origins[env_ids, 1] + prop.cfg.init_state.pos[1] + phase * travel
     prop.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
+
+    # Keep any cached metrics snapshot for this tick synchronized with the latest trigger step.
+    cached = getattr(env, "_g1_metrics", None)
+    if cached is not None and "async_trigger_step" in cached and cached["async_trigger_step"].shape[0] == trigger_step.shape[0]:
+        cached["async_trigger_step"] = trigger_step.clone()

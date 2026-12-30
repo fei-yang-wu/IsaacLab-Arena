@@ -201,8 +201,15 @@ def test_pinned_geometry_and_support_heights():
     for key, spec in TASKS.items():
         if key.startswith("g1_"):
             for obj in spec.items:
-                if obj.category not in ("button", "zone", "mat"):
+                if obj.category not in ("button", "zone", "mat", "room") and obj.asset != "gantry":
                     assert spec.object_info[obj.name]["url"] == ASSETS[obj.asset]["url"]
+    # Verify all 5 distinct environments and bounded seed randomization (seed=0 nominal, seed>0 perturbed).
+    envs = {spec.environment for spec in TASKS.values()}
+    assert envs == {"warehouse_galileo", "warehouse", "home", "kitchen", "workshop"}
+    seeded = catalog(seed=1)
+    assert seeded["g1_pick_place_local"].item("payload").center != TASKS["g1_pick_place_local"].item("payload").center
+    assert seeded["g1_halo_sit"].item("chair_seat").center != TASKS["g1_halo_sit"].item("chair_seat").center
+    assert "guest_seat" not in {item.name for item in TASKS["g1_halo_sit"].items}
 
 
 def test_instrumented_geometry(registry):
@@ -240,14 +247,14 @@ def test_instrumented_geometry(registry):
         if name == "chair_seat":
             assert bounds(stage, "seat").GetMax()[2] + 0.425 == pytest.approx(0.45)
         if name == "table_top":
-            assert bounds(stage, "top").GetMin()[2] + 0.6125 == pytest.approx(1.2054)
+            assert bounds(stage, "top").GetMin()[2] + 0.58 == pytest.approx(1.02)
     drawer = stage_for("drawer_open_pick", "drawer")
     joint = UsdPhysics.PrismaticJoint.Get(drawer, "/Asset/Physics/Joints/drawer_1_1")
     assert joint.GetUpperLimitAttr().Get() == pytest.approx(0.45)
     assert str(joint.GetBody1Rel().GetTargets()[0]) == "/Asset/Geometry/Drawer_1_1"
     assert bounds(drawer, "Geometry/Drawer_1_1/Colliders/bottom").GetMax()[2] == pytest.approx(0.785)
     assert ASSETS["drawer"]["parts_m"]["Geometry/Carcass/Drawer_1_1/Colliders/bottom"][5] == pytest.approx(0.785)
-    background = stage_for("halo_goto", "lounge")
+    background = stage_for("halo_goto", "room_env")
     assert not any(
         p.HasAPI(UsdPhysics.CollisionAPI) for p in Usd.PrimRange.Stage(background, Usd.TraverseInstanceProxies())
     )

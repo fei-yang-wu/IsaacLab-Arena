@@ -21,7 +21,7 @@ def build(factory, cfg):
     from isaaclab_arena.utils.pose import Pose
 
     from .assets import spawn
-    from .robot_visuals import realistic_g1_usd
+    from .robot_visuals import configure_g1_inspire_robot_and_camera
     from .tasks import ButtonTask, LiftTask, WholeBodyTask
 
     spec = TASKS[factory.name]
@@ -44,11 +44,13 @@ def build(factory, cfg):
         task = WholeBodyTask(spec)
 
     def configure(env_cfg):
-        env_cfg.scene.robot.spawn.usd_path = realistic_g1_usd(env_cfg.scene.robot.spawn.usd_path)
+        configure_g1_inspire_robot_and_camera(env_cfg)
+        # Enclosed ceiling rooms (home/workshop/kitchen/warehouse) include motivated ceiling
+        # RectLights/DiskLights; keep a subtle HDR dome fill for realistic metallic reflections.
         env_cfg.scene.g1_light = AssetBaseCfg(
             prim_path="/World/G1Light",
             spawn=sim.DomeLightCfg(
-                intensity=1450.0, texture_file=retrieve_file_path(HomeOfficeHDRRobolab.texture_file)
+                intensity=450.0, texture_file=retrieve_file_path(HomeOfficeHDRRobolab.texture_file)
             ),
         )
         env_cfg.sim.render_interval = 4

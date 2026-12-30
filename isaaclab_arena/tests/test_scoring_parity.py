@@ -12,6 +12,7 @@ definitions avoids importing either simulator or mutating the campaign checkout.
 import ast
 import math
 import os
+import re
 from collections import deque
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -20,8 +21,8 @@ import numpy as np
 import pytest
 import torch
 
-from isaaclab_arena_environments.g1_benchmark import metrics
-from isaaclab_arena_environments.g1_benchmark.catalog import TASKS
+from isaaclab_arena_environments.g1_benchmark import cart_physics, metrics
+from isaaclab_arena_environments.g1_benchmark.catalog import GALILEO, TASKS
 
 KINEX = Path(os.getenv("KINEX_SIM_ROOT") or Path(__file__).resolve().parents[4])
 CAMPAIGN = Path(
@@ -204,6 +205,9 @@ def test_halo(task, force, ticks, expected, monkeypatch):
             )
         elif task in ("door", "crouch"):
             r[0 if task == "door" else 1] = [0.0, 0.4, 1.1, 1.3, 2.0][i]
+            if task == "crouch":
+                # Crouch below 0.68 m while passing under the overhead table, stand back up after clearing it.
+                r[2] = 0.60 if i in (2, 3) else 0.795
             hit = force if i == 2 else 0.0
             con["wall" if task == "door" else "table"][-1] = hit
             e.scene["hit_" + metrics.hazards(e.spec)[0]].force = hit
@@ -370,3 +374,612 @@ def test_newton(task, case, expected, strict):
     assert e.passed() == strict
     for key, value in judge.scene_metrics()["peak_contact_N"].items():
         assert m["peak_" + key + "_N"].item() == pytest.approx(value)
+
+
+def test_inspire_and_dex3_hand_contact_regexes():
+    """Verify WholeBodyTask hand contact sensors match all Inspire 5-finger and Dex3 3-finger links."""
+    from isaaclab_arena.utils.isaaclab_utils.simulation_app import prepare_standalone_runtime
+
+    prepare_standalone_runtime()
+    from isaaclab_arena_environments.g1_benchmark.tasks import HAND_CONTACT_PATTERNS, WholeBodyTask
+
+    scene_cfg = WholeBodyTask(TASKS["g1_bimanual_box"]).get_scene_cfg()
+    left_expr = scene_cfg.left_contact.filter_prim_paths_expr[0]
+    right_expr = scene_cfg.right_contact.filter_prim_paths_expr[0]
+    assert left_expr == "{ENV_REGEX_NS}/" + HAND_CONTACT_PATTERNS["left"]
+    assert right_expr == "{ENV_REGEX_NS}/" + HAND_CONTACT_PATTERNS["right"]
+
+    left_re = re.compile("^" + HAND_CONTACT_PATTERNS["left"] + "$")
+    right_re = re.compile("^" + HAND_CONTACT_PATTERNS["right"] + "$")
+
+    inspire_finger_suffixes = (
+        "index_proximal",
+        "index_intermediate",
+        "middle_proximal",
+        "middle_intermediate",
+        "ring_proximal",
+        "ring_intermediate",
+        "pinky_proximal",
+        "pinky_intermediate",
+        "thumb_proximal_base",
+        "thumb_proximal",
+        "thumb_intermediate",
+        "thumb_distal",
+    )
+    assert len(inspire_finger_suffixes) * 2 == 24
+
+    left_links = (
+        [f"L_{s}" for s in inspire_finger_suffixes]
+        + ["L_hand_base_link", "left_hand_base_link", "left_wrist_yaw_link"]
+        + [
+            "left_hand_palm_link",
+            "left_hand_thumb_0_link",
+            "left_hand_thumb_1_link",
+            "left_hand_thumb_2_link",
+            "left_hand_index_0_link",
+            "left_hand_index_1_link",
+            "left_hand_middle_0_link",
+            "left_hand_middle_1_link",
+        ]
+    )
+    right_links = (
+        [f"R_{s}" for s in inspire_finger_suffixes]
+        + ["R_hand_base_link", "right_hand_base_link", "right_wrist_yaw_link"]
+        + [
+            "right_hand_palm_link",
+            "right_hand_thumb_0_link",
+            "right_hand_thumb_1_link",
+            "right_hand_thumb_2_link",
+            "right_hand_index_0_link",
+            "right_hand_index_1_link",
+            "right_hand_middle_0_link",
+            "right_hand_middle_1_link",
+        ]
+    )
+    non_hand_links = (
+        "pelvis",
+        "torso_link",
+        "head_link",
+        "left_elbow_link",
+        "right_elbow_link",
+        "left_wrist_roll_link",
+        "right_wrist_pitch_link",
+    )
+
+    for link in left_links:
+        assert left_re.match(f"Robot/{link}"), f"left regex missed {link}"
+        assert not right_re.match(f"Robot/{link}"), f"right regex falsely matched {link}"
+    for link in right_links:
+        assert right_re.match(f"Robot/{link}"), f"right regex missed {link}"
+        assert not left_re.match(f"Robot/{link}"), f"left regex falsely matched {link}"
+    for link in non_hand_links:
+        assert not left_re.match(f"Robot/{link}"), f"left regex falsely matched non-hand {link}"
+        assert not right_re.match(f"Robot/{link}"), f"right regex falsely matched non-hand {link}"
+
+
+@pytest.mark.parametrize(
+    "left_n,right_n,support_n,height_m,expected",
+    [
+        (5.0, 0.0, 0.0, 0.60, False),  # single-hand / one wrist alone cannot certify floor lift
+        (0.0, 5.0, 0.0, 0.60, False),  # right hand alone cannot certify floor lift
+        (5.0, 5.0, 1.0, 0.60, False),  # still supported by floor/pedestal
+        (5.0, 5.0, 0.0, 0.50, False),  # below 0.55 m target height
+        (5.0, 5.0, 0.0, 0.60, True),  # bilateral contact, clear of support, >= 0.55 m
+    ],
+)
+def test_floor_lift_requires_bilateral_contact(left_n, right_n, support_n, height_m, expected):
+    e = Trace("box_lift_floor")
+    e.poses["payload"][0, 2] = height_m
+    e.scene["left_contact"].force = left_n
+    e.scene["right_contact"].force = right_n
+    e.scene["robot_contact"].force = max(left_n, right_n)
+    e.scene["support_contact"].force = support_n
+    for _ in range(12):
+        m = e.step()
+    assert bool(m["bilateral_contact"]) == (left_n > 0.5 and right_n > 0.5)
+    assert e.passed() == expected
+
+
+def test_halo_crouch_rejects_upright_walk():
+    """An upright walking negative control (z=0.795 m) under the table must fail g1_halo_crouch."""
+    e = Trace("halo_crouch")
+    for y in (0.0, 0.4, 1.1, 1.3, 2.0):
+        e.poses["robot"][0, 1] = y
+        e.poses["robot"][0, 2] = 0.795  # stays upright (not < 0.68 m)
+        m = e.step()
+    assert bool(m["ever_under_table_geom"]) is True
+    assert bool(m["ever_under_table"]) is False
+    assert e.passed() is False
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    [
+        ("clean_upright", True),
+        ("tipped_then_recovered", False),
+        ("lifted_off_floor_then_lowered", False),
+    ],
+)
+def test_halo_push_continuous_uprightness_and_floor_contact(mode, expected):
+    e = Trace("halo_push")
+    rest_z = e.spec.item("box").center[2]
+    for tick in range(1, 16):
+        box = e.poses["box"][0]
+        box[0] = 0.98 + (0.35 if tick >= 3 else 0.0)
+        box[2] = rest_z
+        box[3:7] = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float64)
+        if mode == "tipped_then_recovered" and tick == 4:
+            # Tip severely on tick 4 (upright_cos = 1 - 2*0.25 = 0.50 <= 0.95), then recover.
+            box[3] = 0.5
+        if mode == "lifted_off_floor_then_lowered" and tick == 4:
+            # Lift 12 cm off floor on tick 4, then set back down.
+            box[2] = rest_z + 0.12
+        m = e.step()
+    assert bool(m["box_ever_tipped"]) == (mode == "tipped_then_recovered")
+    assert bool(m["box_ever_off_floor"]) == (mode == "lifted_off_floor_then_lowered")
+    assert e.passed() == expected
+
+
+def test_clutter_pick_inplace_tipping_fails_disturbed():
+    """Tipping a distractor in place (0 cm XY displacement, upright_cos < 0.85) must trigger disturbed."""
+    e = Trace("clutter_pick")
+    mat = e.poses["mat"][0]
+    payload = e.poses["payload"][0]
+    for tick in range(1, 25):
+        if tick < 4:
+            payload[2] = e.spec.item("payload").center[2] + 0.15
+            e.scene["robot_contact"].force = 2.0
+            e.scene["support_contact"].force = 0.0
+            e.scene["mat_contact"].force = 0.0
+        else:
+            payload[:2] = mat[:2]
+            payload[2] = mat[2] + 0.062
+            e.scene["robot_contact"].force = 0.0
+            e.scene["support_contact"].force = 3.0
+            e.scene["mat_contact"].force = 3.0
+        # Keep distractor XY fixed (0.0 m displacement), but tip it on tick 5 (upright_cos ~ 0.755 < 0.85)
+        # and right it back on tick 6 to verify tipping latches permanently.
+        if tick == 5:
+            e.poses["clutter0"][0, 3:7] = torch.tensor([0.35, 0.0, 0.0, math.sqrt(1 - 0.35**2)], dtype=torch.float64)
+        else:
+            e.poses["clutter0"][0, 3:7] = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float64)
+        m = e.step()
+    assert m["distractor_displacement_m"].item() == pytest.approx(0.0)
+    assert m["distractor_worst_upright_cos"].item() < 0.85
+    assert bool(m["distractor_tipped"]) is True
+    assert bool(metrics.failed(e, e.spec, "disturbed")[0]) is True
+    assert e.passed() is False
+
+
+class _AsyncTrace(Trace):
+    """Trace helper that also executes WholeBodyTask's real move_prop event on every tick."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        from isaaclab_arena_environments.g1_benchmark.tasks import WholeBodyTask
+
+        self.step_dt = 0.02
+        self.g1_benchmark = self.spec
+        prop_name = "mat" if name.endswith("target") else "blocker"
+        self.prop_name = prop_name
+        prop_item = self.spec.item(prop_name)
+        prop_pose = self.poses[prop_name]
+
+        def write(*, root_pose, env_ids):
+            prop_pose[env_ids] = root_pose.to(dtype=prop_pose.dtype)
+
+        self.scene[prop_name] = NS(
+            cfg=NS(init_state=NS(pos=prop_item.center)),
+            data=NS(
+                root_pose_w=NS(torch=prop_pose),
+                root_link_lin_vel_w=NS(torch=tensor([0.0, 0.0, 0.0])),
+                joint_pos=NS(torch=tensor([])),
+            ),
+            write_root_pose_to_sim_index=write,
+        )
+        events_cfg = WholeBodyTask(self.spec).get_events_cfg()
+        self._move_event = events_cfg.move_prop
+
+    def step(self):
+        self.episode_length_buf += 1
+        self.common_step_counter += 1
+        self._move_event.func(self, torch.tensor([0], dtype=torch.long), **self._move_event.params)
+        self.tracker.step(self, self.episode_length_buf)
+        for term in self.failures.values():
+            self.failed |= bool(term.func(self, **term.params)[0])
+        return metrics.update(self, self.spec)
+
+
+def test_async_moving_target_wait_only_vs_reactive_carry():
+    # 1. Wait-only baseline: stand still for 20 s (1000 ticks) -> NEVER triggers shift or motion_complete!
+    wait_env = _AsyncTrace("async_moving_target")
+    for _ in range(1000):
+        m_wait = wait_env.step()
+    assert m_wait["async_trigger_step"].item() == -1
+    assert m_wait["motion_m"].item() == pytest.approx(0.0)
+    assert bool(m_wait["motion_complete"]) is False
+    assert wait_env.passed() is False
+
+    # 2. Approaching within 1.8 m WITHOUT lifting also NEVER triggers!
+    no_lift = _AsyncTrace("async_moving_target")
+    no_lift.poses["robot"][0, 0] = -1.2  # 1.3 m from mat at x=-2.50, but payload untouched
+    for _ in range(100):
+        m_nl = no_lift.step()
+    assert m_nl["async_trigger_step"].item() == -1
+    assert bool(m_nl["motion_complete"]) is False
+
+    # 3. Lift + approach within 1.8 m triggers shift (+0.36 m over 1.0 s).
+    #    Placing at the OLD mat position (y=0.0) FAILS; adapting to the NEW shifted mat (y=+0.36) PASSES!
+    for adapt in (False, True):
+        env = _AsyncTrace("async_moving_target")
+        payload = env.poses["payload"][0]
+        start_z = env.spec.item("payload").center[2]
+        trigger_seen = None
+        for tick in range(1, 140):
+            if tick < 10:
+                # Approach source at x=0.35 (dist to mat = 2.85 m > 1.8 m), not yet lifted.
+                env.poses["robot"][0, 0] = 0.35
+                env.scene["robot_contact"].force = 0.0
+                env.scene["support_contact"].force = 3.0
+                env.scene["mat_contact"].force = 0.0
+            elif tick < 20:
+                # Lift at source (x=0.35, dist=2.85 m > 1.8 m) for 0.2 s (< 0.5 s carry delay): not triggered yet!
+                env.poses["robot"][0, 0] = 0.35
+                payload[2] = start_z + 0.15
+                env.scene["robot_contact"].force = 2.0
+                env.scene["support_contact"].force = 0.0
+                env.scene["mat_contact"].force = 0.0
+            elif tick < 80:
+                # Walk toward mat (x=-1.0 -> dist=1.5 m <= 1.8 m) while carrying -> triggers on tick 20!
+                env.poses["robot"][0, 0] = -1.0
+                payload[0] = -1.0
+                payload[2] = start_z + 0.15
+                env.scene["robot_contact"].force = 2.0
+                env.scene["support_contact"].force = 0.0
+                env.scene["mat_contact"].force = 0.0
+            else:
+                # Place after 1.0 s shift completes (tick 20 + 50 = 70).
+                target_y = float(env.poses["mat"][0, 1]) if adapt else 0.0
+                payload[0] = float(env.poses["mat"][0, 0])
+                payload[1] = target_y
+                payload[2] = float(env.poses["mat"][0, 2]) + 0.062
+                env.scene["robot_contact"].force = 0.0
+                env.scene["support_contact"].force = 3.0 if adapt else 0.0
+                env.scene["mat_contact"].force = 3.0 if adapt else 0.0
+            m = env.step()
+            if tick == 19:
+                assert m["async_trigger_step"].item() == -1
+            if tick == 20:
+                trigger_seen = m["async_trigger_step"].item()
+                assert trigger_seen == 20
+                assert m["motion_m"].item() == pytest.approx(0.0)
+            if tick == 45:
+                # Halfway through 1.0 s shift (25 ticks * 0.02 s = 0.5 s).
+                assert m["motion_m"].item() == pytest.approx(0.18)
+                assert bool(m["motion_complete"]) is False
+            if tick == 70:
+                assert m["motion_m"].item() == pytest.approx(0.36)
+                assert bool(m["motion_complete"]) is True
+        assert trigger_seen == 20
+        assert env.passed() is adapt
+
+    # 4. Carry fallback: lifting and holding at source (dist > 1.8 m) triggers 0.5 s after lift.
+    carry_env = _AsyncTrace("async_moving_target")
+    carry_env.poses["robot"][0, 0] = 0.35
+    carry_env.poses["payload"][0, 2] = carry_env.spec.item("payload").center[2] + 0.15
+    carry_env.scene["robot_contact"].force = 2.0
+    carry_env.scene["support_contact"].force = 0.0
+    for tick in range(1, 35):
+        m_c = carry_env.step()
+        if tick < 26:
+            assert m_c["async_trigger_step"].item() == -1
+    assert m_c["async_trigger_step"].item() == 26
+
+
+def test_async_dynamic_obstacle_wait_only_and_corridor_trigger():
+    # 1. Wait-only baseline: stand still for 20 s (1000 ticks) at x=0.0 -> NEVER triggers!
+    wait_env = _AsyncTrace("async_dynamic_obstacle")
+    for _ in range(1000):
+        m_wait = wait_env.step()
+    assert m_wait["async_trigger_step"].item() == -1
+    assert m_wait["motion_m"].item() == pytest.approx(0.0)
+    assert bool(m_wait["motion_complete"]) is False
+    assert wait_env.passed() is False
+
+    # 2. Lift at source (x=0.35 >= 0.2) does NOT trigger; entering corridor (x < 0.2) triggers 1.5 s sweep.
+    for collide in (True, False):
+        env = _AsyncTrace("async_dynamic_obstacle")
+        payload = env.poses["payload"][0]
+        start_z = env.spec.item("payload").center[2]
+        for tick in range(1, 165):
+            if tick < 15:
+                env.poses["robot"][0, 0] = 0.35
+                payload[2] = start_z + 0.15
+                env.scene["robot_contact"].force = 2.0
+                env.scene["support_contact"].force = 0.0
+                env.scene["mat_contact"].force = 0.0
+            elif tick < 100:
+                # Enter corridor (x = 0.10 < 0.2) on tick 15 -> triggers 1.5 s (75-tick) sweep!
+                env.poses["robot"][0, 0] = 0.10 if tick < 30 else -1.25
+                payload[0] = env.poses["robot"][0, 0]
+                payload[2] = start_z + 0.15
+                env.scene["robot_contact"].force = 2.0
+                env.scene["support_contact"].force = 0.0
+                env.scene["mat_contact"].force = 0.0
+                env.scene["hit_blocker"].force = 5.0 if (collide and tick == 50) else 0.0
+            else:
+                env.scene["hit_blocker"].force = 0.0
+                payload[:2] = env.poses["mat"][0, :2]
+                payload[2] = float(env.poses["mat"][0, 2]) + 0.062
+                env.scene["robot_contact"].force = 0.0
+                env.scene["support_contact"].force = 3.0
+                env.scene["mat_contact"].force = 3.0
+            m = env.step()
+            if tick == 14:
+                assert m["async_trigger_step"].item() == -1
+            if tick == 15:
+                assert m["async_trigger_step"].item() == 15
+                assert m["motion_m"].item() == pytest.approx(0.0)
+            if tick == 90:
+                # 75 ticks * 0.02 s = 1.5 s after trigger tick 15 -> full +2.0 m sweep complete.
+                assert m["motion_m"].item() == pytest.approx(2.0)
+                assert bool(m["motion_complete"]) is True
+        assert env.passed() is (not collide)
+
+
+def test_async_trigger_step_resets_cleanly_on_partial_vector_reset():
+    """Verify vector env partial reset clears async_trigger_step only for reset rows."""
+    spec = TASKS["g1_async_moving_target"]
+    mat_center = spec.item("mat").center
+    mat_poses = torch.tensor([[*mat_center, 0.0, 0.0, 0.0, 1.0]] * 2, dtype=torch.float64)
+    robot_poses = torch.tensor(
+        [[-1.0, 0.0, 0.795, 0.0, 0.0, 0.0, 1.0], [-1.0, 0.0, 0.795, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float64
+    )
+    payload_poses = torch.tensor(
+        [[0.79, 0.0, spec.item("payload").center[2] + 0.15, 0.0, 0.0, 0.0, 1.0]] * 2, dtype=torch.float64
+    )
+
+    def write(*, root_pose, env_ids):
+        mat_poses[env_ids] = root_pose.to(dtype=mat_poses.dtype)
+
+    mat_asset = NS(
+        cfg=NS(init_state=NS(pos=mat_center)),
+        data=NS(root_pose_w=NS(torch=mat_poses)),
+        write_root_pose_to_sim_index=write,
+    )
+
+    class VecScene(dict):
+        env_origins = torch.zeros(2, 3, dtype=torch.float64)
+
+    poses = {"robot": robot_poses, "mat": mat_poses, "payload": payload_poses}
+    env = NS(
+        scene=VecScene(mat=mat_asset),
+        arena_world=NS(get_pose_e=lambda name: poses[name]),
+        step_dt=0.02,
+        episode_length_buf=torch.tensor([10, 10], dtype=torch.long),
+    )
+    all_ids = torch.tensor([0, 1], dtype=torch.long)
+    # Both envs lift and are within 1.8 m of mat -> both trigger at tick 10.
+    metrics.move_prop(env, all_ids, "mat", 0.36, duration_s=1.0, spec=spec, trigger_mode="moving_target")
+    assert env._g1_async_trigger_step.tolist() == [10, 10]
+
+    # Env 0 resets to tick 1 with payload back on table; env 1 advances to tick 35 (0.5 s after trigger).
+    payload_poses[0, 2] = spec.item("payload").center[2]
+    env.episode_length_buf = torch.tensor([1, 35], dtype=torch.long)
+    metrics.move_prop(env, all_ids, "mat", 0.36, duration_s=1.0, spec=spec, trigger_mode="moving_target")
+    assert env._g1_async_trigger_step.tolist() == [-1, 10]
+    assert mat_poses[0, 1].item() == pytest.approx(mat_center[1])
+    assert mat_poses[1, 1].item() == pytest.approx(mat_center[1] + 0.18)
+
+
+def test_galileo_no_touch_tilt_blocks_unearned_progress_and_touched_lift_succeeds():
+    """Galileo no-touch +15 mm box tilt must yield 0.0 verified progress while logging native_progress=0.5."""
+    from isaaclab_arena.progress_tracking.progress_tracker import ProgressTracker
+    from isaaclab_arena.tasks.predicates.object_settling import ObjectInitialRestPoseRecorder
+    from isaaclab_arena.utils.isaaclab_utils.simulation_app import prepare_standalone_runtime
+
+    prepare_standalone_runtime()
+    from isaaclab_arena_environments.g1_benchmark.tasks import GalileoTask
+
+    spec = TASKS[GALILEO]
+
+    # Verify GalileoTask.get_scene_cfg() attaches galileo_robot_box_contact.
+    dummy_box = NS(
+        name="brown_box",
+        object_type="rigid",
+        get_contact_sensor_prim_path=lambda: "{ENV_REGEX_NS}/brown_box/Body",
+        get_contact_sensor_cfg=lambda contact_against_object=None: NS(
+            prim_path="{ENV_REGEX_NS}/brown_box/Body", filter_prim_paths_expr=["{ENV_REGEX_NS}/blue_sorting_bin"]
+        ),
+    )
+    dummy_bin = NS(name="blue_sorting_bin", object_type="rigid")
+    dummy_bg = NS(name="galileo_locomanip", object_min_z=-1.0)
+    task = GalileoTask(dummy_box, dummy_bin, dummy_bg, episode_length_s=30.0)
+    scene_cfg = task.get_scene_cfg()
+    assert hasattr(scene_cfg, "galileo_robot_box_contact")
+    assert scene_cfg.galileo_robot_box_contact.prim_path == "{ENV_REGEX_NS}/brown_box/Body"
+    assert scene_cfg.galileo_robot_box_contact.filter_prim_paths_expr == ["{ENV_REGEX_NS}/Robot/.*"]
+
+    term_cfg = task.get_termination_cfg()
+    tracker = ProgressTracker(term_cfg.success, 1, "cpu")
+
+    box_pos = torch.tensor([[0.5785, 0.18, 0.0707]], dtype=torch.float32)
+    box_vel = torch.zeros((1, 3), dtype=torch.float32)
+    box_ang_vel = torch.zeros((1, 3), dtype=torch.float32)
+    bin_pos = torch.tensor([[-0.245, -1.6272, -0.2641]], dtype=torch.float32)
+    robot_pose = torch.tensor([[0.0, 0.18, 0.0, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float32)
+
+    contact_sensor = Contact()
+
+    class GalileoScene(dict):
+        deformable_objects = {}
+        num_envs = 1
+        device = "cpu"
+
+    env = NS(
+        device="cpu",
+        num_envs=1,
+        episode_length_buf=torch.zeros(1, dtype=torch.long),
+        common_step_counter=0,
+        object_initial_rest_pose_recorder=ObjectInitialRestPoseRecorder(1, "cpu"),
+        progress_tracker=tracker,
+        scene=GalileoScene(
+            robot=NS(data=NS(projected_gravity_b=NS(torch=tensor([0.0, 0.0, -1.0])))),
+            galileo_robot_box_contact=contact_sensor,
+        ),
+        arena_world=NS(
+            get_pose_e=lambda name: {
+                "robot": robot_pose,
+                "brown_box": torch.cat([box_pos, torch.tensor([[0.0, 0.0, 0.0, 1.0]])], dim=1),
+                "blue_sorting_bin": torch.cat([bin_pos, torch.tensor([[0.0, 0.0, 0.0, 1.0]])], dim=1),
+            }[name],
+            get_position_w=lambda name: box_pos if name == "brown_box" else bin_pos,
+            get_root_linear_velocity_w=lambda name: box_vel,
+            get_root_angular_velocity_w=lambda name: box_ang_vel,
+        ),
+    )
+
+    def step():
+        env.episode_length_buf += 1
+        env.common_step_counter += 1
+        tracker.step(env, env.episode_length_buf)
+        return metrics.update(env, spec)
+
+    # Tick 1: box settles at rest (0.0707 m), 0 N contact.
+    m = step()
+    assert tracker.get_state()[0].overall_score == pytest.approx(0.0)
+    assert bool(m["ever_box_touched"]) is False
+    assert bool(m["verified_lift"]) is False
+
+    # Tick 2: box tilts upward by +15 mm with 0 N robot-box contact -> NO unearned +0.5 progress!
+    box_pos[0, 2] = 0.0707 + 0.015
+    contact_sensor.force = 0.0
+    m = step()
+    assert bool(m["native_lifted"]) is True
+    assert m["native_progress"].item() == pytest.approx(0.5)
+    assert bool(m["ever_box_touched"]) is False
+    assert bool(m["verified_lift"]) is False
+    assert tracker.get_state()[0].overall_score == pytest.approx(0.0)
+
+    # Tick 3: box settles back down and robot merely touches it (5 N) without lifting -> still 0.0!
+    box_pos[0, 2] = 0.0707
+    contact_sensor.force = 5.0
+    m = step()
+    assert bool(m["ever_box_touched"]) is True
+    assert bool(m["verified_lift"]) is False
+    assert tracker.get_state()[0].overall_score == pytest.approx(0.0)
+
+    # Tick 4: robot lifts box by +15 mm after touching -> verified_lift True and progress reaches 0.5!
+    box_pos[0, 2] = 0.0707 + 0.015
+    contact_sensor.force = 5.0
+    m = step()
+    assert bool(m["verified_lift"]) is True
+    assert tracker.get_state()[0].overall_score == pytest.approx(0.5)
+    assert m["native_progress"].item() == pytest.approx(0.5)
+
+
+def test_cart_physics_min_combine_mode_handle_and_sustained_push(tmp_path):
+    """Verify cart caster frictionCombineMode='min', push_handle bar, and sustained push into goal."""
+    from isaaclab_arena.utils.isaaclab_utils.simulation_app import prepare_standalone_runtime
+
+    prepare_standalone_runtime()
+
+    cfg = cart_physics.caster_material_cfg()
+    assert cfg.static_friction == pytest.approx(0.04)
+    assert cfg.dynamic_friction == pytest.approx(0.025)
+    assert cfg.restitution == pytest.approx(0.0)
+    assert cfg.friction_combine_mode == "min"
+    assert cfg.restitution_combine_mode == "min"
+
+    usd_path = tmp_path / "pushable_cart.usda"
+    cart_physics.build_pushable_cart_usd(usd_path)
+    audit = cart_physics.inspect_cart_physics_usd(usd_path)
+    assert audit["mass_kg"] == pytest.approx(8.5)
+    assert audit["static_friction"] == pytest.approx(0.04)
+    assert audit["dynamic_friction"] == pytest.approx(0.025)
+    assert audit["restitution"] == pytest.approx(0.0)
+    assert audit["friction_combine_mode"] == "min"
+    assert audit["restitution_combine_mode"] == "min"
+    assert audit["has_physx_material_api"] is True
+    assert audit["bound_casters"] == list(cart_physics.CASTER_NAMES)
+    assert audit["has_push_handle"] is True
+    assert audit["push_handle_world_z_m"] == pytest.approx(0.88)
+    # 8.5 kg cart rolling resistance (~2.08–3.34 N) vs ~35 N if average combine mode on 0.8 concrete.
+    assert 2.0 <= audit["rolling_dynamic_force_n"] <= 3.5
+    assert 3.0 <= audit["rolling_static_force_n"] <= 3.5
+    assert audit["static_force_if_average_n"] > 34.0
+
+    # Diagnose both failure modes (average combine mode & 1-substep instantaneous pulse).
+    avg_diag = cart_physics.diagnose_cart_push_dynamics(
+        static_friction=0.045, dynamic_friction=0.035, combine_mode="average"
+    )
+    assert avg_diag.static_breakaway_n == pytest.approx(8.5 * 9.81 * 0.4225)
+    assert avg_diag.single_substep_pulse_displacement_m == pytest.approx(0.0)
+
+    old_pulse_diag = cart_physics.diagnose_cart_push_dynamics(
+        static_friction=0.045, dynamic_friction=0.035, combine_mode="min"
+    )
+    assert old_pulse_diag.single_substep_pulse_displacement_m < 0.003
+
+    tuned_diag = cart_physics.diagnose_cart_push_dynamics()
+    assert tuned_diag.sustained_push_displacement_m > 0.9
+    assert tuned_diag.sustained_push_goal_error_m < 0.15
+
+    # Verify verify_cart_push() end-to-end with a 1D Coulomb-friction rigid-body mock environment.
+    state = {"x": cart_physics.CART_START_X_M, "v": 0.0, "fx": 0.0, "set_calls": 0, "reset_calls": 0}
+    pose_buf = torch.tensor([[state["x"], 0.0, 0.454, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float32)
+    vel_buf = torch.zeros((1, 3), dtype=torch.float32)
+
+    class MockPermanentWrench:
+        def set_forces_and_torques_index(self, *, forces, is_global=False):
+            assert is_global is True
+            state["fx"] = float(forces[0, 0, 0].item())
+            state["set_calls"] += 1
+
+        def reset(self):
+            state["fx"] = 0.0
+            state["reset_calls"] += 1
+
+    mock_cart = NS(
+        permanent_wrench_composer=MockPermanentWrench(),
+        data=NS(root_link_lin_vel_w=NS(torch=vel_buf)),
+    )
+    mock_env = NS(
+        device="cpu",
+        step_dt=0.02,
+        g1_benchmark=TASKS["g1_push_cart_forward"],
+        scene={"cart": mock_cart},
+        arena_world=NS(get_pose_e=lambda name: pose_buf),
+    )
+
+    f_static = cart_physics.CART_MASS_KG * cart_physics.GRAVITY_M_S2 * cart_physics.CASTER_STATIC_FRICTION
+    f_dynamic = cart_physics.CART_MASS_KG * cart_physics.GRAVITY_M_S2 * cart_physics.CASTER_DYNAMIC_FRICTION
+
+    def step_1d(_env):
+        sub_dt = 0.005
+        for _ in range(4):
+            f_ext = state["fx"]
+            v = state["v"]
+            if abs(v) < 1e-9:
+                a = 0.0 if abs(f_ext) <= f_static else (f_ext - math.copysign(f_dynamic, f_ext)) / cart_physics.CART_MASS_KG
+            else:
+                a = (f_ext - math.copysign(f_dynamic, v)) / cart_physics.CART_MASS_KG
+            v_next = v + a * sub_dt
+            if v != 0.0 and v * v_next < 0.0 and abs(f_ext) <= f_static:
+                t_stop = abs(v / a)
+                state["x"] += 0.5 * v * t_stop
+                state["v"] = 0.0
+            else:
+                state["x"] += 0.5 * (v + v_next) * sub_dt
+                state["v"] = v_next
+        pose_buf[0, 0] = state["x"]
+        vel_buf[0, 0] = state["v"]
+
+    report = cart_physics.verify_cart_push(mock_env, push_force_n=16.5, push_duration_s=0.40, step_fn=step_1d)
+    assert state["set_calls"] == 1
+    assert state["reset_calls"] == 1
+    assert report["passed"] is True
+    assert report["displacement_m"] > 0.9
+    assert report["goal_distance_m"] < 0.15
+    assert report["final_speed_m_s"] < 0.1
+    assert report["parked_ticks"] >= 20

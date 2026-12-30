@@ -86,12 +86,17 @@ class GalileoG1LocomanipPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG
         from isaaclab_arena.environments.isaaclab_arena_manager_based_env_cfg import set_control_rate_50hz
         from isaaclab_arena.scene.scene import Scene
         from isaaclab_arena.tasks.pick_and_place_task import G1PickAndPlaceMimicEnvCfg
-        from .g1_benchmark.robot_visuals import realistic_g1_usd
-        from .g1_benchmark.tasks import GalileoTask
         from .g1_benchmark.catalog import TASKS
+        from .g1_benchmark.robot_visuals import configure_g1_inspire_robot_and_camera
+        from .g1_benchmark.scene_assets import (
+            GALILEO_BROWN_BOX_RECOMMENDED_Z_M,
+            clean_galileo_locomanip_usd,
+        )
+        from .g1_benchmark.tasks import GalileoTask
         from isaaclab_arena.utils.pose import Pose, PoseRange
 
         background = self.asset_registry.get_asset_by_name("galileo_locomanip")()
+        background.usd_path = clean_galileo_locomanip_usd(background.usd_path)
         pick_up_object = self.asset_registry.get_asset_by_name(cfg.object)()
         destination = self.asset_registry.get_asset_by_name(cfg.destination)()
         embodiment = self.asset_registry.get_asset_by_name(cfg.embodiment)(enable_cameras=cfg.enable_cameras)
@@ -101,11 +106,11 @@ class GalileoG1LocomanipPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG
         else:
             teleop_device = None
 
-        XY_RANGE_M = 0.025
+        XY_RANGE_M = 0.015
         pick_up_object.set_initial_pose(
             PoseRange(
-                position_xyz_min=(0.5785 - XY_RANGE_M, 0.18 - XY_RANGE_M, 0.0707),
-                position_xyz_max=(0.5785 + XY_RANGE_M, 0.18 + XY_RANGE_M, 0.0707),
+                position_xyz_min=(0.595 - XY_RANGE_M, 0.18 - XY_RANGE_M, GALILEO_BROWN_BOX_RECOMMENDED_Z_M),
+                position_xyz_max=(0.595 + XY_RANGE_M, 0.18 + XY_RANGE_M, GALILEO_BROWN_BOX_RECOMMENDED_Z_M),
                 rpy_min=(math.pi, 0.0, math.pi),
                 rpy_max=(math.pi, 0.0, math.pi),
             )
@@ -151,8 +156,10 @@ class GalileoG1LocomanipPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG
             )
             if hasattr(env_cfg.scene, "robot") and hasattr(env_cfg.scene.robot, "spawn"):
                 usd_path = getattr(env_cfg.scene.robot.spawn, "usd_path", None)
-                if isinstance(usd_path, str) and "g1_29dof_with_hand_rev_1_0.usd" in usd_path:
-                    env_cfg.scene.robot.spawn.usd_path = realistic_g1_usd(usd_path)
+                if isinstance(usd_path, str) and (
+                    "g1_29dof_with_hand_rev_1_0.usd" in usd_path or "g1_29dof_inspire_hand.usd" in usd_path
+                ):
+                    configure_g1_inspire_robot_and_camera(env_cfg)
             # 50 Hz control, required by the whole-body controller (WBC).
             return set_control_rate_50hz(env_cfg)
 

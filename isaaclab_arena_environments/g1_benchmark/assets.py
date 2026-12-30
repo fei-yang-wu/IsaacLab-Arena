@@ -12,9 +12,7 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import isaaclab.sim as sim
 from isaaclab.actuators import ImplicitActuatorCfg
-from isaaclab_ov.sim.schemas import PhysxCollisionCfg
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 
 from isaaclab_arena.affordances.pressable import Pressable
@@ -26,7 +24,27 @@ from isaaclab_arena.utils.pose import Pose
 from isaaclab_arena.utils.usd.object_type import validate_usd_object_type
 from isaaclab_arena.utils.usd.variants import apply_usd_variant_selections
 
+from . import cart_physics, scene_assets
 from .catalog import ASSETS, Item
+
+_CYLINDER_LIKE_ASSETS = frozenset({"can", "cup", "soup_can", "canned_food", "mug", "ketchup_bottle"})
+_VALIDATED_RIGID_ASSETS = frozenset(
+    {
+        "box",
+        "box_sealed",
+        "can",
+        "canned_food",
+        "cereal_box",
+        "crate_small",
+        "cup",
+        "ketchup_bottle",
+        "mug",
+        "snack_box",
+        "soup_can",
+        "toy_block",
+        "wood_block",
+    }
+)
 
 
 class SpringButton(Object, Pressable):
@@ -53,7 +71,7 @@ def package(key):
             child,
             box,
         )
-    if key in ("box", "can", "cup"):
+    if key in _VALIDATED_RIGID_ASSETS:
         validate_usd_object_type(path, ObjectType.RIGID, SIMREADY_CENTRAL_PHYSICS_VARIANTS)
     return path
 
@@ -146,34 +164,23 @@ def _visual(stage, root, item, source):
         leaf.AddScaleOp().Set(Gf.Vec3f(0.828, 0.04, 2.04))
         _collision(leaf)
     elif item.asset == "cart":
-        # A single sliding chassis. Never change floor friction for the G1.
-        mat = UsdShade.Material.Define(stage, "/Asset/CasterMaterial")
-        physics = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
-        physics.CreateStaticFrictionAttr(0.045)
-        physics.CreateDynamicFrictionAttr(0.035)
-        mat.GetPrim().AddAppliedSchema("PhysxMaterialAPI")
-        mat.GetPrim().CreateAttribute("physxMaterial:frictionCombineMode", Sdf.ValueTypeNames.Token).Set("min")
-        for i, h in enumerate((0.16, 0.84)):
-            block(f"deck{i}", (0.8, 0.412, 0.12), (-0.026, 0.0, h - z / 2))
-        for i, u in enumerate((-1, 1)):
-            block(f"end{i}", (0.04, 0.4, 0.7), (0.37 * u - 0.026, 0.0, 0.5 - z / 2))
-            for j, v in enumerate((-1, 1)):
-                name = f"caster{i}_{j}"
-                block(name, (0.062, 0.026, 0.10), (0.295 * u + 0.01, 0.178 * v, 0.05 - z / 2))
-                prim = stage.GetPrimAtPath("/Asset/" + name)
-                UsdShade.MaterialBindingAPI.Apply(prim).Bind(mat, materialPurpose="physics")
-    elif item.asset in ("can", "cup", "cone"):
+        # Low-resistance casters with explicit PhysX min friction combine mode + rear push-handle bar.
+        cart_physics.author_cart_colliders(stage, root, size=item.size)
+    elif item.asset == "shelf":
+        scene_assets.add_shelf_colliders(stage, root, item.size)
+    elif item.asset == "cone":
+        scene_assets.add_tapered_cone_colliders(stage, root, item.size)
+    elif item.asset in _CYLINDER_LIKE_ASSETS:
         shape = UsdGeom.Cylinder.Define(stage, "/Asset/Body")
         shape.CreateRadiusAttr(min(x, y) / 2)
         # Separate flat bearing surfaces avoid the cylinder/plate contact
         # limit cycle, while the curved wall remains available for grasping.
-        rim = 0.0 if item.asset == "cone" else 0.009
-        shape.CreateHeightAttr(z - 2 * rim)
+        rim = 0.009
+        shape.CreateHeightAttr(max(0.01, z - 2 * rim))
         _collision(shape)
-        if rim:
-            width = 0.7 * min(x, y)
-            for side, sign in (("foot", -1), ("lid", 1)):
-                block(side, (width, width, rim), (0.0, 0.0, sign * (z - rim) / 2))
+        width = 0.7 * min(x, y)
+        for side, sign in (("foot", -1), ("lid", 1)):
+            block(side, (width, width, rim), (0.0, 0.0, sign * (z - rim) / 2))
     else:
         block("Body", item.size, (0.0, 0.0, 0.0))
 
@@ -197,6 +204,8 @@ def _mechanism(stage, root, item, source):
         stage.GetPrimAtPath(old).SetActive(False)
         UsdGeom.Xformable(stage.GetPrimAtPath(new)).SetResetXformStack(False)
         joint.GetBody1Rel().SetTargets([new])
+    if item.asset == "drawer":
+        scene_assets.add_drawer_bar_handle_overlay(stage, "/Asset/Geometry/Drawer_1_1")
 
 
 def _button(stage, root):
@@ -262,6 +271,12 @@ def _button(stage, root):
 
 
 def asset_usd(item):
+    if item.category == "room" and item.asset:
+        return _room_usd(item.asset)
+    if item.asset == "gantry":
+        return scene_assets.build_clearance_gantry_usd(
+            width=item.size[0], depth=item.size[1], clearance_z=1.02, beam_height=0.14
+        )
     source = package(item.asset) if item.asset else None
     digest = hashlib.sha256(
         Path(__file__).read_bytes() + repr((item, source, ASSETS.get(item.asset))).encode()
@@ -289,8 +304,25 @@ def asset_usd(item):
     return str(path)
 
 
+def _room_usd(asset_key: str) -> str:
+    builders = {
+        "room_warehouse": scene_assets.clean_galileo_industrial_bay_usd,
+        "room_home": scene_assets.build_home_room_usd,
+        "room_kitchen": scene_assets.clean_kitchen_room_usd,
+        "room_workshop": scene_assets.build_workshop_room_usd,
+    }
+    return builders[asset_key]()
+
+
 def spawn(item: Item):
     pose = Pose(item.center, (0.0, 0.0, math.sin(item.yaw / 2), math.cos(item.yaw / 2)))
+    if item.category == "room" and item.asset:
+        return Object(name=item.name, initial_pose=pose, object_type=ObjectType.BASE, usd_path=_room_usd(item.asset))
+    if item.asset == "gantry":
+        usd_path = scene_assets.build_clearance_gantry_usd(
+            width=item.size[0], depth=item.size[1], clearance_z=1.02, beam_height=0.14
+        )
+        return Object(name=item.name, initial_pose=pose, object_type=ObjectType.RIGID, usd_path=usd_path)
     if item.joints:
         cls = SpringButton if item.name == "button" else Object
         kp, kd = {"button": (700.0, 4.0), "drawer": (0.0, 49.7)}[item.name]
@@ -306,19 +338,10 @@ def spawn(item: Item):
         kind = ObjectType.BASE if item.role == "background" else ObjectType.RIGID
         return Object(name=item.name, initial_pose=pose, object_type=kind, usd_path=asset_usd(item))
     assert item.category in ("zone", "mat")
-    props = dict(visual_material=sim.PreviewSurfaceCfg(diffuse_color=item.color, roughness=0.72))
-    if item.name == "mat":
-        props.update(
-            collision_props=[
-                sim.UsdPhysicsCollisionCfg(),
-                PhysxCollisionCfg(contact_offset=0.002, rest_offset=0.0),
-            ],
-            rigid_props=[sim.UsdPhysicsRigidBodyCfg(kinematic_enabled=True)],
-            mass_props=[sim.MassCfg(mass=1.0)],
-        )
+    style = "mat" if item.name == "mat" else "goal"
     return Object(
         name=item.name,
         initial_pose=pose,
-        spawner_cfg=sim.CuboidCfg(size=item.size, **props),
         object_type=ObjectType.RIGID if item.name == "mat" else ObjectType.BASE,
+        usd_path=scene_assets.build_placement_mat_usd(item.size, style=style),
     )
