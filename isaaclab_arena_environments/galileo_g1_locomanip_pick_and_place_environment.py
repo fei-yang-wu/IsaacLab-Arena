@@ -86,6 +86,7 @@ class GalileoG1LocomanipPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG
         from isaaclab_arena.environments.isaaclab_arena_manager_based_env_cfg import set_control_rate_50hz
         from isaaclab_arena.scene.scene import Scene
         from isaaclab_arena.tasks.pick_and_place_task import G1PickAndPlaceMimicEnvCfg
+        from .g1_benchmark.robot_visuals import realistic_g1_usd
         from .g1_benchmark.tasks import GalileoTask
         from .g1_benchmark.catalog import TASKS
         from isaaclab_arena.utils.pose import Pose, PoseRange
@@ -148,6 +149,10 @@ class GalileoG1LocomanipPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG
                 pick_up_object_name=pick_up_object.name,
                 destination_name=destination.name,
             )
+            if hasattr(env_cfg.scene, "robot") and hasattr(env_cfg.scene.robot, "spawn"):
+                usd_path = getattr(env_cfg.scene.robot.spawn, "usd_path", None)
+                if isinstance(usd_path, str) and "g1_29dof_with_hand_rev_1_0.usd" in usd_path:
+                    env_cfg.scene.robot.spawn.usd_path = realistic_g1_usd(usd_path)
             # 50 Hz control, required by the whole-body controller (WBC).
             return set_control_rate_50hz(env_cfg)
 

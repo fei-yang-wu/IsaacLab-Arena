@@ -21,6 +21,7 @@ def build(factory, cfg):
     from isaaclab_arena.utils.pose import Pose
 
     from .assets import spawn
+    from .robot_visuals import realistic_g1_usd
     from .tasks import ButtonTask, LiftTask, WholeBodyTask
 
     spec = TASKS[factory.name]
@@ -43,6 +44,7 @@ def build(factory, cfg):
         task = WholeBodyTask(spec)
 
     def configure(env_cfg):
+        env_cfg.scene.robot.spawn.usd_path = realistic_g1_usd(env_cfg.scene.robot.spawn.usd_path)
         env_cfg.scene.g1_light = AssetBaseCfg(
             prim_path="/World/G1Light",
             spawn=sim.DomeLightCfg(
