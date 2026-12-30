@@ -46,7 +46,7 @@ def build(factory, cfg):
         env_cfg.scene.g1_light = AssetBaseCfg(
             prim_path="/World/G1Light",
             spawn=sim.DomeLightCfg(
-                intensity=950.0, texture_file=retrieve_file_path(HomeOfficeHDRRobolab.texture_file)
+                intensity=1450.0, texture_file=retrieve_file_path(HomeOfficeHDRRobolab.texture_file)
             ),
         )
         env_cfg.sim.render_interval = 4

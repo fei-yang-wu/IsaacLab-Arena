@@ -7,7 +7,7 @@
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 ASSETS = json.loads(Path(__file__).with_name("simready_assets.json").read_text())
@@ -62,7 +62,13 @@ class Benchmark:
                 fields.update(ASSETS[obj.asset])
                 fields["source"] = fields["url"]
                 fields["physics"] = (
-                    "articulation" if obj.joints else "dynamic" if obj.mass else "kinematic"
+                    "visual"
+                    if obj.role == "background"
+                    else "articulation"
+                    if obj.joints
+                    else "dynamic"
+                    if obj.mass
+                    else "kinematic"
                 )
             info[obj.name] = fields
         return info
@@ -169,7 +175,7 @@ def _button():
         "source",
         (0.85, 0.12, 0.55),
         joints=(("press", "prismatic", "-Z", 0.0, 0.012),),
-        source="G1 Newton button",
+        source="Arena SpringButton",
     )
 
 
@@ -190,7 +196,7 @@ def _transfer(key, suite, instruction, *, shelf_height=0.96):
     wide = key == "bimanual_box"
     local = key in ("pick_place_local", "clutter_pick", "push_button_fetch")
     drawer = key == "drawer_open_pick"
-    height = 0.72 if drawer else 0.78
+    height = 0.78
     items = [_floor()]
     if not drawer:
         items.append(_table("source", 0.75, 0.0, height))
@@ -432,23 +438,18 @@ def catalog(shelf_height=0.96):
         Benchmark(
             "g1_push_cart_forward",
             "industrial",
-            "Roll the cart forward into the teal zone.",
+            "Push the cart forward into the teal zone.",
             (
                 _floor(),
                 Item(
                     "cart",
                     "cart",
                     "target",
-                    (0.9, 0.0, 0.0005),
+                    (0.98, 0.0, 0.454),
                     (0.854, 0.412, 0.907),
                     "floor",
                     asset="cart",
-                    yaw=math.pi,
-                    joints=tuple(
-                        (f"joint_{part}{i}_01_joint_00", "revolute", axis, None, None)
-                        for part, axis in (("wheel", "Y"), ("wheelBase", "Z"))
-                        for i in "ABCD"
-                    ),
+                    mass=8.5,
                 ),
                 Item(
                     "goal",
@@ -463,7 +464,6 @@ def catalog(shelf_height=0.96):
             ("parked",),
         ),
     ]
-    from dataclasses import replace
 
     walls = tuple(
         Item(f"room_{i}", "wall", "background", pos, (0.18, 10.0, 3.5), yaw=yaw, asset="wall")
@@ -475,6 +475,44 @@ def catalog(shelf_height=0.96):
                 ((0.0, -5.0, 1.75), -math.pi / 2),
             ]
         )
+    )
+    walls += (
+        Item(
+            "lounge",
+            "sofa",
+            "background",
+            (2.6, 4.25, 0.436),
+            (0.89, 2.28, 0.872),
+            yaw=-math.pi / 2,
+            asset="sofa",
+        ),
+        Item(
+            "sideboard",
+            "table",
+            "background",
+            (4.28, 1.1, 0.36),
+            (2.0, 0.8, 0.72),
+            yaw=math.pi / 2,
+            asset="table",
+        ),
+        Item(
+            "parcel",
+            "box",
+            "background",
+            (4.24, 1.45, 0.876),
+            (0.45, 0.36, 0.312),
+            yaw=0.32,
+            asset="box",
+        ),
+        Item(
+            "guest_seat",
+            "chair",
+            "background",
+            (3.57, 0.63, 0.425),
+            (0.448, 0.473, 0.85),
+            yaw=1.24,
+            asset="chair",
+        ),
     )
     return {t.name: t if t.name == GALILEO else replace(t, items=t.items + walls) for t in tasks}
 

@@ -140,10 +140,10 @@ def test_async_motion_uses_per_episode_time_and_origin():
 
 def test_button_has_physical_return_spring():
     from pxr import Usd, UsdPhysics
-    from isaaclab_arena_environments.g1_benchmark.assets import articulation_usd
+    from isaaclab_arena_environments.g1_benchmark.assets import asset_usd
 
     item = TASKS["g1_press_button"].item("button")
-    stage = Usd.Stage.Open(articulation_usd(item))
+    stage = Usd.Stage.Open(asset_usd(item))
     joint = UsdPhysics.PrismaticJoint.Get(stage, "/Asset/press")
     drive = UsdPhysics.DriveAPI.Get(joint.GetPrim(), "linear")
     assert drive.GetStiffnessAttr().Get() == 700.0

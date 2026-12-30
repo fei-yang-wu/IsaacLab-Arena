@@ -147,6 +147,25 @@ def _visual(stage, root, item, source):
         leaf.AddTranslateOp(opSuffix="hinge").Set(Gf.Vec3d(0.414, -0.0268, 0))
         leaf.AddScaleOp().Set(Gf.Vec3f(0.828, 0.04, 2.04))
         _collision(leaf)
+    elif item.asset == "cart":
+        # A single sliding chassis. Never change floor friction for the G1.
+        mat = UsdShade.Material.Define(stage, "/Asset/CasterMaterial")
+        physics = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
+        physics.CreateStaticFrictionAttr(0.045)
+        physics.CreateDynamicFrictionAttr(0.035)
+        mat.GetPrim().AddAppliedSchema("PhysxMaterialAPI")
+        mat.GetPrim().CreateAttribute(
+            "physxMaterial:frictionCombineMode", Sdf.ValueTypeNames.Token
+        ).Set("min")
+        for i, h in enumerate((0.16, 0.84)):
+            block(f"deck{i}", (0.8, 0.412, 0.12), (-0.026, 0.0, h - z / 2))
+        for i, u in enumerate((-1, 1)):
+            block(f"end{i}", (0.04, 0.4, 0.7), (0.37 * u - 0.026, 0.0, 0.5 - z / 2))
+            for j, v in enumerate((-1, 1)):
+                name = f"caster{i}_{j}"
+                block(name, (0.062, 0.026, 0.10), (0.295 * u + 0.01, 0.178 * v, 0.05 - z / 2))
+                prim = stage.GetPrimAtPath("/Asset/" + name)
+                UsdShade.MaterialBindingAPI.Apply(prim).Bind(mat, materialPurpose="physics")
     elif item.asset in ("can", "cup", "cone"):
         shape = UsdGeom.Cylinder.Define(stage, "/Asset/Body")
         shape.CreateRadiusAttr(min(x, y) / 2)
@@ -160,44 +179,21 @@ def _mechanism(stage, root, item, source):
     root.GetReferences().AddReference(source)
     apply_usd_variant_selections(stage, SIMREADY_CENTRAL_PHYSICS_VARIANTS)
     UsdPhysics.ArticulationRootAPI.Apply(root)
-    if item.asset == "drawer":
-        # The original child bodies reset their transform stack to *world*.
-        # Move them beside the carcass so the entire articulation can be posed.
-        base = stage.GetPrimAtPath("/Asset/Geometry/Carcass")
-        base.RemoveAPI(UsdPhysics.ArticulationRootAPI)
-        fixed = UsdPhysics.FixedJoint.Define(stage, "/Asset/fixed")
-        fixed.CreateBody1Rel().SetTargets([base.GetPath()])
-        flat = stage.Flatten()
-        for name, *_ in item.joints:
-            joint = UsdPhysics.PrismaticJoint.Get(stage, "/Asset/Physics/Joints/" + name)
-            old = joint.GetBody1Rel().GetTargets()[0]
-            new = Sdf.Path("/Asset/Geometry").AppendChild(old.name)
-            Sdf.CopySpec(flat, old, stage.GetRootLayer(), new)
-            stage.GetPrimAtPath(old).SetActive(False)
-            UsdGeom.Xformable(stage.GetPrimAtPath(new)).SetResetXformStack(False)
-            joint.GetBody1Rel().SetTargets([new])
-    else:
-        # Keep the original axes, anchors, wheel and caster joints. Use round
-        # wheel contacts in place of triangulated SDF tread.
-        for p in stage.GetPrimAtPath("/Asset/Geometry").GetChildren():
-            p.SetInstanceable(False)
-            name = p.GetName()
-            tire = name.startswith("wheel") and not name.startswith("wheelBase")
-            UsdPhysics.MassAPI.Apply(p).CreateMassAttr(6.0 if name.startswith("base") else 0.25)
-            for mesh in list(p.GetChildren()):
-                if mesh.HasAPI(UsdPhysics.CollisionAPI):
-                    mesh.RemoveAPI(UsdPhysics.CollisionAPI)
-            if tire:
-                wheel = UsdGeom.Cylinder.Define(stage, p.GetPath().AppendChild("Tread"))
-                wheel.CreateAxisAttr("Y")
-                wheel.CreateHeightAttr(0.023)
-                wheel.CreateRadiusAttr(0.03754)
-                _collision(wheel)
-            elif name.startswith("base"):
-                for i, h in enumerate((0.16, 0.84)):
-                    _solid(stage, p, f"deck{i}", (0.8, 0.412, 0.12), (0.0, 0.0, h))
-                for i, u in enumerate((-1, 1)):
-                    _solid(stage, p, f"end{i}", (0.04, 0.4, 0.7), (0.37 * u, 0.0, 0.5))
+    # The original child bodies reset their transform stack to *world*.
+    # Move them beside the carcass so the entire articulation can be posed.
+    base = stage.GetPrimAtPath("/Asset/Geometry/Carcass")
+    base.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+    fixed = UsdPhysics.FixedJoint.Define(stage, "/Asset/fixed")
+    fixed.CreateBody1Rel().SetTargets([base.GetPath()])
+    flat = stage.Flatten()
+    for name, *_ in item.joints:
+        joint = UsdPhysics.PrismaticJoint.Get(stage, "/Asset/Physics/Joints/" + name)
+        old = joint.GetBody1Rel().GetTargets()[0]
+        new = Sdf.Path("/Asset/Geometry").AppendChild(old.name)
+        Sdf.CopySpec(flat, old, stage.GetRootLayer(), new)
+        stage.GetPrimAtPath(old).SetActive(False)
+        UsdGeom.Xformable(stage.GetPrimAtPath(new)).SetResetXformStack(False)
+        joint.GetBody1Rel().SetTargets([new])
 
 
 def _button(stage, root):
@@ -264,7 +260,7 @@ def _button(stage, root):
     drive.CreateTargetPositionAttr(0.0)
 
 
-def articulation_usd(item):
+def asset_usd(item):
     source = package(item.asset) if item.asset else None
     digest = hashlib.sha256(
         Path(__file__).read_bytes() + repr((item, source, ASSETS.get(item.asset))).encode()
@@ -296,20 +292,18 @@ def spawn(item: Item):
     pose = Pose(item.center, (0.0, 0.0, math.sin(item.yaw / 2), math.cos(item.yaw / 2)))
     if item.joints:
         cls = SpringButton if item.name == "button" else Object
-        kp, kd = {"button": (700.0, 4.0), "drawer": (0.0, 49.7), "cart": (0.0, 0.01)}[item.name]
+        kp, kd = {"button": (700.0, 4.0), "drawer": (0.0, 49.7)}[item.name]
         actuator = ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=kp, damping=kd)
         return cls(
             name=item.name,
             object_type=ObjectType.ARTICULATION,
             initial_pose=pose,
-            usd_path=articulation_usd(item),
+            usd_path=asset_usd(item),
             asset_cfg_addon={"actuators": {"passive": actuator}},
         )
     if item.asset:
         kind = ObjectType.BASE if item.role == "background" else ObjectType.RIGID
-        return Object(
-            name=item.name, initial_pose=pose, object_type=kind, usd_path=articulation_usd(item)
-        )
+        return Object(name=item.name, initial_pose=pose, object_type=kind, usd_path=asset_usd(item))
     assert item.category in ("zone", "mat")
     props = dict(visual_material=sim.PreviewSurfaceCfg(diffuse_color=item.color, roughness=0.72))
     if item.name == "mat":
