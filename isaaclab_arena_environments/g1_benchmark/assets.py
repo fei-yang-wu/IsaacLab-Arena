@@ -67,9 +67,7 @@ def _collision(shape):
     shape.CreateVisibilityAttr("invisible")
     UsdPhysics.CollisionAPI.Apply(shape.GetPrim())
     for key, value in (("contactOffset", 0.002), ("restOffset", 0.0)):
-        shape.GetPrim().CreateAttribute("physxCollision:" + key, Sdf.ValueTypeNames.Float).Set(
-            value
-        )
+        shape.GetPrim().CreateAttribute("physxCollision:" + key, Sdf.ValueTypeNames.Float).Set(value)
 
 
 def _solid(stage, parent, name, size, center):
@@ -154,9 +152,7 @@ def _visual(stage, root, item, source):
         physics.CreateStaticFrictionAttr(0.045)
         physics.CreateDynamicFrictionAttr(0.035)
         mat.GetPrim().AddAppliedSchema("PhysxMaterialAPI")
-        mat.GetPrim().CreateAttribute(
-            "physxMaterial:frictionCombineMode", Sdf.ValueTypeNames.Token
-        ).Set("min")
+        mat.GetPrim().CreateAttribute("physxMaterial:frictionCombineMode", Sdf.ValueTypeNames.Token).Set("min")
         for i, h in enumerate((0.16, 0.84)):
             block(f"deck{i}", (0.8, 0.412, 0.12), (-0.026, 0.0, h - z / 2))
         for i, u in enumerate((-1, 1)):
@@ -169,8 +165,15 @@ def _visual(stage, root, item, source):
     elif item.asset in ("can", "cup", "cone"):
         shape = UsdGeom.Cylinder.Define(stage, "/Asset/Body")
         shape.CreateRadiusAttr(min(x, y) / 2)
-        shape.CreateHeightAttr(z)
+        # Separate flat bearing surfaces avoid the cylinder/plate contact
+        # limit cycle, while the curved wall remains available for grasping.
+        rim = 0.0 if item.asset == "cone" else 0.009
+        shape.CreateHeightAttr(z - 2 * rim)
         _collision(shape)
+        if rim:
+            width = 0.7 * min(x, y)
+            for side, sign in (("foot", -1), ("lid", 1)):
+                block(side, (width, width, rim), (0.0, 0.0, sign * (z - rim) / 2))
     else:
         block("Body", item.size, (0.0, 0.0, 0.0))
 
@@ -202,9 +205,7 @@ def _button(stage, root):
     cap = UsdGeom.Xform.Define(stage, "/Asset/slider").GetPrim()
     _body(base, 1.0)
     _body(cap, 0.04)
-    UsdPhysics.FixedJoint.Define(stage, "/Asset/fixed").CreateBody1Rel().SetTargets(
-        [base.GetPath()]
-    )
+    UsdPhysics.FixedJoint.Define(stage, "/Asset/fixed").CreateBody1Rel().SetTargets([base.GetPath()])
 
     def turned(parent, name, radius, height, pos, color, metal, roughness):
         path = parent.GetPath().AppendChild(name)
